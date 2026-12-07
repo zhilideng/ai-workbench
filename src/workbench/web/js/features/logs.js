@@ -16,12 +16,12 @@ export default {
       let ended=false;
       try{
         const box=this.$refs.logBox, atBottom = box && box.scrollHeight-box.scrollTop-box.clientHeight<80;
-        const task=this.sel;
+        const task=this.sel, request=this.taskRequest;
         for (const r of task.runs){
           if (this.offsets[r.id]==='done') continue;   // 已读完的运行不会再有输出（sel 里的状态可能还没刷新，不能据此重读）
           const off = typeof this.offsets[r.id]==='number' ? this.offsets[r.id] : 0;
           const res = await apiq(`/api/runs/${r.id}/events?offset=${off}`);
-          if (this.sel?.id!==task.id) break;
+          if (request!==this.taskRequest) break;
           const arr = this.logs[r.id] || [];
           res.events.forEach(e=>this.ingest(arr,e));
           this.logs[r.id]=arr;

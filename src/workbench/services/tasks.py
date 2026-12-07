@@ -22,6 +22,7 @@ from workbench.ssh import transport
 
 EFFORT_RE = re.compile(r"^[a-z]{0,16}$")
 PATCHABLE = ("title", "description", "priority", "status", "permission_mode", "model", "effort", "kind")
+MANUAL_STATUSES = {"todo", "review", "done", "failed", "cancelled"}
 
 
 def derive_title(text: str) -> str:
@@ -94,9 +95,16 @@ def prepare_task(*, project: str, prompt: str, title: str = "", engine: str = "c
 
 
 async def create_task(runner: Runner, *, run_now: bool = False, **fields) -> dict:
-    tid = TaskRepo.create(**prepare_task(**fields))
+    task = prepare_task(**fields)
     if run_now:
-        await runner.start(tid)
+        check_remote_bypass(task)
+    tid = TaskRepo.create(**task)
+    if run_now:
+        try:
+            await runner.start(tid)
+        except WorkbenchError:
+            TaskRepo.delete(tid)
+            raise
     return TaskRepo.get(tid)
 
 
@@ -125,9 +133,26 @@ def patch_task(task_id: int, fields: dict) -> dict:
         if not TaskRepo.set_agent_review_status(task_id, status):
             raise Conflict("子会话由 CLI 管理")
         return get_task(task_id)
+    if "status" in fields and fields["status"] not in MANUAL_STATUSES:
+        raise BadRequest("请选择可手动设置的任务状态")
     fields.update(_engine_fields(task_id, engine))
-    TaskRepo.update(task_id, **fields)
+    if "status" in fields:
+        if not TaskRepo.set_manual_status(task_id, fields):
+            raise Conflict("任务正在执行，先停止再更改状态")
+    else:
+        TaskRepo.update(task_id, **fields)
     return get_task(task_id)
+
+
+def _remove_clean_worktree(workdir: str, source: str | Path) -> bool:
+    # git worktree remove 会删除被忽略的文件，先显式检查这些本地文件。
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"],
+        cwd=workdir, capture_output=True)
+    if status.returncode or status.stdout:
+        return False
+    result = subprocess.run(["git", "worktree", "remove", workdir], cwd=source, capture_output=True)
+    return result.returncode == 0
 
 
 async def delete_task(runner: Runner, task_id: int) -> dict:
@@ -144,12 +169,17 @@ async def delete_task(runner: Runner, task_id: int) -> dict:
         runlog.delete(r["id"])
         imgs.update(TaskRepo.images(r))
     uploads.remove(TaskRepo.unreferenced_images(imgs))
+    retained = []
     for t in scope:
         if t["branch"] and t["workdir"]:
-            # 移除 worktree，但保留分支，避免丢失代码。
-            await asyncio.to_thread(subprocess.run, ["git", "worktree", "remove", "--force", t["workdir"]],
-                                    cwd=t["source_path"] or project_path(t["project"]), capture_output=True)
-    return {"ok": True}
+            try:
+                removed = await asyncio.to_thread(_remove_clean_worktree, t["workdir"],
+                                                  t["source_path"] or project_path(t["project"]))
+            except (OSError, WorkbenchError):
+                removed = False
+            if not removed:
+                retained.append(t["workdir"])
+    return {"ok": True, "retained_worktrees": retained} if retained else {"ok": True}
 
 
 # ---------------------------------------------------------------- 预热

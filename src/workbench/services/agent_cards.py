@@ -152,8 +152,7 @@ class AgentCards:
         if card.result and status != "unreported":
             runlog.append(card.run_id, {"type": "result", "result": card.result, "is_error": status == "error"})
         runlog.append_wb(card.run_id, "end", status=status)
-        RunRepo.finish(card.run_id, status, None, 0, card.result)
-        TaskRepo.add_cost(card.task["id"], _TASK_STATUS[status], 0)
+        RunRepo.finish(card.run_id, status, None, 0, card.result, task_status=_TASK_STATUS[status])
         card.run_id, card.status = None, status
 
     def close(self) -> None:

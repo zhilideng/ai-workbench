@@ -67,13 +67,14 @@ const app = Vue.createApp({
         const nowRemote=new Set(this.tasks.filter(t=>t.ssh_id && t.engine!=='codex' && this.isActive(t)).map(t=>t.id));
         if ([...this.activeRemoteClaude].some(id=>!nowRemote.has(id))) this.fetchClaudeRemote(true);
         this.activeRemoteClaude=nowRemote;
-        if (this.sel){
+        if (this.sel && !this.taskOpening){
           const t=this.tasks.find(x=>x.id===this.sel.id);
           if (!t){ this.closeTask(); return; }
           const changed = t.status!==this.sel.status || t.session_id!==this.sel.session_id;
           if (changed || this.isActive(t)){
+            const request=this.taskRequest;
             const fresh = await apiq('/api/tasks/'+t.id);
-            if (this.sel && this.sel.id===t.id){ this.sel=fresh; await this.pullLogs(false); }
+            if (request===this.taskRequest){ this.sel=fresh; await this.pullLogs(false); }
           }
         }
       }catch(e){}
@@ -103,7 +104,7 @@ const app = Vue.createApp({
       if (this.pswOpen && this.$refs.psw && !this.$refs.psw.contains(e.target)) this.pswOpen=false;
       if (this.sourcesOpen && !this.$refs.sourceMenu?.contains(e.target)) this.sourcesOpen=false;
     });
-    window.addEventListener('popstate', ()=>{ if (this.sel){ this.sel=null; this.showInfo=false; this.pv=null; this.editing=null; } });
+    window.addEventListener('popstate', this.clearTaskSelection);
     document.addEventListener('keydown', e=>{
       const mod = e.metaKey || e.ctrlKey;
       if (this.sourceEditor) return;
@@ -119,7 +120,7 @@ const app = Vue.createApp({
       else if (this.pv && e.key==='0') this.pvReset();
       else if (this.pv && e.key==='1') this.pvActual();
       else if (e.key==='Escape' && this.editing) this.editing=null;
-      else if (e.key==='Escape' && this.sel) this.closeTask();
+      else if (e.key==='Escape' && (this.sel || this.taskOpening)) this.closeTask();
     });
   },
 });

@@ -119,9 +119,9 @@ async def upload_images(c: dict, images: list[str]) -> tuple[list[str], str]:
     return out, f"{home}/{cmds.REMOTE_UPLOADS}"
 
 
-async def kill_remote(c: dict, run_id: int) -> None:
+async def kill_remote(c: dict, remote_id: str) -> None:
     """停止服务器上的 CLI 进程（连同它启动的子进程）。"""
     try:
-        await run(c, cmds.remote_kill_cmd(run_id), timeout=20)
+        await run(c, cmds.remote_kill_cmd(remote_id), timeout=20)
     except Exception:  # noqa: BLE001
         pass

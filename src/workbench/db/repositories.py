@@ -77,9 +77,11 @@ class TaskRepo:
                                 "AND status IN ('review','done')", (status, time.time(), task_id)).rowcount == 1
 
     @staticmethod
-    def add_cost(task_id: int, status: str, cost: float) -> None:
-        ex("UPDATE tasks SET status=?, total_cost=total_cost+?, updated_at=?, progress_label='' WHERE id=?",
-           (status, cost, time.time(), task_id))
+    def set_manual_status(task_id: int, fields: dict[str, Any]) -> bool:
+        fields = {**fields, "updated_at": time.time()}
+        with closing(connect()) as conn, conn:
+            return conn.execute(f"UPDATE tasks SET {_sets(fields)} WHERE id=? AND status NOT IN {ACTIVE}",
+                                (*fields.values(), task_id)).rowcount == 1
 
     @staticmethod
     def agents(task_id: int) -> list[dict]:
@@ -187,9 +189,15 @@ class RunRepo:
         ex("UPDATE runs SET pid=? WHERE id=?", (pid, run_id))
 
     @staticmethod
-    def finish(run_id: int, status: str, exit_code: Optional[int], cost: float, result: str) -> None:
-        ex("UPDATE runs SET status=?, exit_code=?, cost=?, result=?, ended_at=? WHERE id=?",
-           (status, exit_code, cost, result, time.time(), run_id))
+    def finish(run_id: int, status: str, exit_code: Optional[int], cost: float, result: str,
+               *, task_status: Optional[str] = None) -> None:
+        now = time.time()
+        with closing(connect()) as conn, conn:
+            conn.execute("UPDATE runs SET status=?, exit_code=?, cost=?, result=?, ended_at=? WHERE id=?",
+                         (status, exit_code, cost, result, now, run_id))
+            if task_status is not None:
+                conn.execute("UPDATE tasks SET status=?, total_cost=total_cost+?, updated_at=?, progress_label='' "
+                             "WHERE id=(SELECT task_id FROM runs WHERE id=?)", (task_status, cost, now, run_id))
 
     @staticmethod
     def delete(run_id: int) -> None:

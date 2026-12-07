@@ -164,9 +164,10 @@ export default {
     // 任务页 / 输入框里的断开
     async disconnectFromTask(){
       const t=this.sel; if (!t || !t.ssh_id) return;
+      const request=this.taskRequest;
       if (this.isActive(t) && !confirm(`这个任务正在服务器上执行，断开会停止它。继续？`)) return;
       await this.disconnectSsh({id:t.ssh_id});
-      await this.openTask(t.id);
+      if (request===this.taskRequest) await this.openTask(t.id);
     },
     async connectFromTask(){
       const t=this.sel; if (!t || !t.ssh_id) return;

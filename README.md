@@ -116,7 +116,7 @@ tests/             接口、引擎、SSH、运行器测试
   - 以 root 登录时 Claude CLI 不允许「全部放行」，可在连接里勾选「允许以 root 全部放行」（以 `IS_SANDBOX=1` 启动）。
   - 不支持：worktree 隔离、预览服务器上的文件、编辑远程 Codex 任务的历史消息。
 - **终端接管**：详情里的「接管会话」命令可复制到终端，用交互式 CLI 接着干。
-- **worktree 隔离**（git 项目可选）：在数据目录 `worktrees/<项目>/task-N` 中以分支 `wb/task-N` 执行，同一项目可多任务并行；删除任务时移除 worktree、保留分支。
+- **worktree 隔离**（git 项目可选）：在数据目录 `worktrees/<项目>/task-N` 中以分支 `wb/task-N` 执行，同一项目可多任务并行。删除任务时保留分支并尝试移除干净的 worktree，含本地改动或无法清理的 worktree 会保留，界面会显示其路径。
 - **思考等级**：Claude 为 低 / 中 / 高 / 超高 / 最高（`--effort`）；Codex 为 轻度 / 中 / 高 / 极高 / Ultra（`-c model_reasoning_effort=…`）。
 - **权限模式**：`acceptEdits`（默认，自动改文件）、`bypassPermissions`（全放行，建议配合 worktree）、`plan`（只出方案）、`default`。
 - **退出保护**：有任务在执行时关闭窗口会先确认，退出会停止这些任务。

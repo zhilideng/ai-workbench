@@ -43,6 +43,7 @@ export default {
     },
     async submit(runNow){
       if (!this.canSend) return;
+      const request=this.taskRequest;
       const d=this.draft;
       const body={project:this.cur, prompt:d.prompt, permission_mode:d.permission_mode,
         model:d.model, effort:d.effort, use_worktree:d.use_worktree && !d.ssh_id, ssh_id:d.ssh_id>0?d.ssh_id:0,
@@ -58,7 +59,7 @@ export default {
           this.$nextTick(()=>this.grow(this.$refs.promptInput));
         }
         this.refreshTasks().catch(()=>{});
-        if (runNow && this.cur===body.project && !this.sel) await this.openTask(task.id);
+        if (runNow && request===this.taskRequest && this.cur===body.project && !this.sel) await this.openTask(task.id);
       }finally{
         this.submitting=false;
       }

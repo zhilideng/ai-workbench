@@ -23,6 +23,72 @@ def test_task_crud(client):
     assert client.get(f"/api/tasks/{t['id']}").status_code == 404
 
 
+def test_cannot_manually_set_execution_status(client):
+    from workbench.db.repositories import RunRepo
+
+    task_id = client.post("/api/tasks", json={"project": "alpha", "prompt": "检查状态"}).json()["id"]
+    url = f"/api/tasks/{task_id}"
+    for status in ("queued", "running", "unreported", "unknown"):
+        assert client.patch(url, json={"status": status}).status_code == 400
+    task = client.get(url).json()
+    assert task["status"] == "todo" and task["runs"] == []
+    run_id = RunRepo.enqueue(task_id, "后台排队", [])
+    assert client.patch(url, json={"status": "done"}).status_code == 409
+    assert client.get(url).json()["status"] == "queued"
+    assert RunRepo.get(run_id)["status"] == "running"
+
+
+def test_rejected_immediate_run_does_not_create_todos(client):
+    ssh, = client.post("/api/ssh/folder-connections", json={
+        "name": "测试连接", "host": "example.test", "user": "root",
+    }).json()
+    body = {"project": "alpha", "prompt": "测试启动", "ssh_id": ssh["id"],
+            "permission_mode": "bypassPermissions", "run_now": True}
+    for _ in range(2):
+        assert client.post("/api/tasks", json=body).status_code == 400
+    assert client.get("/api/tasks").json() == []
+    assert client.post("/api/tasks", json={**body, "run_now": False}).json()["status"] == "todo"
+
+
+def test_deleting_task_keeps_dirty_worktree_and_cleans_up_clean_worktree(client, env):
+    import subprocess
+
+    from workbench.db.repositories import TaskRepo
+    from workbench.services.runner import ensure_workdir
+
+    source = env.projects_root / "alpha"
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+
+    git("init")
+    (source / "tracked.txt").write_text("initial")
+    (source / ".gitignore").write_text("ignored.txt\n")
+    git("add", "tracked.txt", ".gitignore")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
+        "commit", "-m", "initial")
+    body = {"project": "alpha", "prompt": "检查工作目录", "use_worktree": True}
+    dirty = client.post("/api/tasks", json=body).json()["id"]
+    ignored = client.post("/api/tasks", json=body).json()["id"]
+    clean = client.post("/api/tasks", json=body).json()["id"]
+    dirty_path = ensure_workdir(TaskRepo.get(dirty))
+    ignored_path = ensure_workdir(TaskRepo.get(ignored))
+    clean_path = ensure_workdir(TaskRepo.get(clean))
+    (dirty_path / "tracked.txt").write_text("changed")
+    (dirty_path / "untracked.txt").write_text("new")
+    (ignored_path / "ignored.txt").write_text("also local work")
+
+    assert client.delete(f"/api/tasks/{dirty}").json() == {"ok": True, "retained_worktrees": [str(dirty_path)]}
+    assert client.get(f"/api/tasks/{dirty}").status_code == 404
+    assert (dirty_path / "tracked.txt").read_text() == "changed"
+    assert (dirty_path / "untracked.txt").read_text() == "new"
+    assert client.delete(f"/api/tasks/{ignored}").json() == {"ok": True, "retained_worktrees": [str(ignored_path)]}
+    assert (ignored_path / "ignored.txt").read_text() == "also local work"
+    assert client.delete(f"/api/tasks/{clean}").json() == {"ok": True}
+    assert not clean_path.exists()
+    assert git("show", f"wb/task-{clean}:tracked.txt") == "initial"
+
+
 def test_run_activity_uses_current_run_and_incremental_offsets(client):
     import json
 

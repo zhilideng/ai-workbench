@@ -313,8 +313,13 @@
       </header>
       <div class="task-info" v-if="showInfo">
         <span class="k">创建于</span><span>{{ fmtTime(sel.created_at) }}</span>
-        <span class="k">状态</span><span><select v-model="sel.status" @change="patch({status:sel.status})" :disabled="isActive(sel) || !!sel.agent_id">
-          <option v-for="(v,k) in statusLabel" :value="k" :key="k">{{ v }}</option></select></span>
+        <span class="k">状态</span><span>
+          <span v-if="isActive(sel) || sel.agent_id">{{ statusLabel[sel.status] }}</span>
+          <select v-else :value="sel.status" :disabled="taskOpening" @change="changeTaskStatus">
+            <option v-if="!manualStatuses.includes(sel.status)" :value="sel.status" disabled>{{ statusLabel[sel.status] }}</option>
+            <option v-for="status in manualStatuses" :value="status" :key="status">{{ statusLabel[status] }}</option>
+          </select>
+        </span>
         <span class="k">权限模式</span><span><select v-model="sel.permission_mode" :disabled="!!sel.agent_id" @change="patch({permission_mode:sel.permission_mode})">
           <option v-for="m in modesFor(sel.engine)" :value="m.v" :key="m.v">{{ m.l }}</option></select></span>
         <span class="k">工作目录</span><span class="mono" style="font-size:12px;word-break:break-all">{{ sel.ssh_id ? (sel.ssh_name+':'+(sel.workdir||'~')) : (sel.workdir || '（首次执行时确定）') }}</span>
@@ -468,7 +473,7 @@
     <form class="composer reply" v-else @submit.prevent="run" :class="{dropping:fileOver==='reply'}"
       @dragover="onFileOver($event,'reply')" @dragleave="fileOver=''" @drop="onFileDrop($event,replyImgs)">
       <label><span class="sr">回复</span>
-        <textarea ref="replyInput" v-model="followup" rows="1" @input="grow" @paste="onPaste($event,replyImgs)" :disabled="isActive(sel)" @keydown.enter="onEnter($event,run)"
+        <textarea ref="replyInput" v-model="followup" rows="1" @input="grow" @paste="onPaste($event,replyImgs)" :disabled="taskOpening || isActive(sel)" @keydown.enter="onEnter($event,run)"
           :placeholder="(isActive(sel) ? engLabel(sel.engine)+' 正在执行…' : sel.session_id ? '回复 '+engLabel(sel.engine)+'…' : sel.runs.length ? '回复 '+engLabel(sel.engine)+'（新会话，会带上之前的对话）…' : '补充说明（可选），↵ 开始执行')"></textarea></label>
       <div class="atts" v-if="replyImgs.length">
         <div class="att" v-for="(a,i) in replyImgs" :key="a.key" :class="{busy:!a.path}"><img :src="a.preview" :alt="a.name">
@@ -485,7 +490,7 @@
           <span class="hint" v-if="!isActive(sel) && sel.runs.length && !followup.trim() && !replyImgs.length">空消息 = 重新执行</span>
           <model-picker :t="sel" :disabled="isActive(sel)" @change="patch($event)"></model-picker>
           <button v-if="isActive(sel)" type="button" class="send stop" @click="cancel" aria-label="停止" title="停止"><ic n="stop" :s="11"></ic></button>
-          <button v-else type="submit" class="send" aria-label="发送" title="发送（↵）"><ic n="send" :s="17"></ic></button>
+          <button v-else type="submit" class="send" :disabled="taskOpening" aria-label="发送" title="发送（↵）"><ic n="send" :s="17"></ic></button>
         </div>
       </div>
     </form>

@@ -1,4 +1,5 @@
 """运行器端到端：用一个假的 claude 脚本代替真实 CLI。"""
+import asyncio
 import time
 
 from workbench.core.shell import find_bin
@@ -22,6 +23,32 @@ def _wait(client, tid, done=("review", "failed", "cancelled"), timeout=10):
             return t
         time.sleep(0.05)
     raise AssertionError(f"任务没有结束：{t['status']}")
+
+
+def test_cancel_queued_run_immediately_even_if_worker_has_not_started(client, monkeypatch):
+    from workbench.db.repositories import RunRepo, TaskRepo
+    from workbench.services.runner import Runner
+
+    async def check(runner):
+        async with runner.sem:
+            task_id = TaskRepo.create(project="alpha", title="等待名额")
+            for allow_worker_to_wait in (False, True):
+                run_id = await runner.start(task_id)
+                worker = runner.jobs[task_id].aio_task
+                if allow_worker_to_wait:
+                    await asyncio.sleep(0)
+                assert TaskRepo.get(task_id)["status"] == "queued"
+                runner.cancel(task_id)
+                assert TaskRepo.get(task_id)["status"] == "cancelled"
+                assert RunRepo.get(run_id)["status"] == "cancelled"
+                assert runner.active_count == 0
+                await asyncio.gather(worker, return_exceptions=True)
+
+    async def spawn(*args):
+        raise AssertionError("已取消的排队任务不能启动")
+
+    monkeypatch.setattr(Runner, "_spawn", spawn)
+    asyncio.run(check(Runner(max_concurrent=1)))
 
 
 def test_run_and_resume(client, tmp_path, monkeypatch):

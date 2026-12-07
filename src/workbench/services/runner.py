@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from workbench.core.errors import BadRequest, Conflict, NotFound
 from workbench.core.settings import get_settings
@@ -77,7 +78,10 @@ class Job:
     run_id: int
     proc: Optional[asyncio.subprocess.Process] = None
     remote: Optional[dict] = None        # 远程任务的 SSH 连接
+    remote_id: str = ""
+    remote_stop: Optional[asyncio.Task] = field(default=None, repr=False)
     handle: Optional[TurnHandle] = None  # 在常驻进程里执行时：中断当前轮次、回复审批
+    started: bool = False
     interrupted: bool = False
     cancelled: bool = False
     aio_task: Optional[asyncio.Task] = field(default=None, repr=False)
@@ -181,7 +185,8 @@ class Runner:
                     rimgs, rdir = await transport.upload_images(conn, images)
             # 远程任务不附带本机的 SSH 连接说明（命令里的 askpass 路径在服务器上不存在）
             cli = engine.build_cmd(CommandSpec(task, prompt, resume_sid, rimgs, rdir, "", engine.remote_bin(conn)))
-            argv, env = transport.exec_argv(conn, cmds.remote_run_cmd(conn, cli, job.run_id, engine.remote_env(task, conn)))
+            job.remote_id = uuid4().hex
+            argv, env = transport.exec_argv(conn, cmds.remote_run_cmd(conn, cli, job.remote_id, engine.remote_env(task, conn)))
             workdir = get_settings().paths.data
         else:
             workdir = ensure_workdir(TaskRepo.get(job.task_id))
@@ -205,6 +210,8 @@ class Runner:
             limit=64 * 1024 * 1024, start_new_session=True)
         job.proc = proc
         RunRepo.set_pid(job.run_id, proc.pid)
+        if job.cancelled:
+            self.cancel(job.task_id)
         return self._proc_lines(proc), proc, engine, bool(conn)
 
     @staticmethod
@@ -279,6 +286,7 @@ class Runner:
             async with self.sem:
                 if job.cancelled:
                     raise asyncio.CancelledError
+                job.started = True
                 lines, proc, engine, remote = await self._spawn(job, task, prompt, resume_sid, images, shown or prompt)
                 err_task = asyncio.create_task(self._pump_stderr(proc, job.run_id, remote)) if proc else None
                 st = RunState()
@@ -342,12 +350,21 @@ class Runner:
                     agents.close()
                 except Exception as e:  # noqa: BLE001
                     log.warning("任务 %s 的子会话日志收尾失败 (%s)", job.task_id, type(e).__name__)
-            self.jobs.pop(job.task_id, None)
-            RunRepo.finish(job.run_id, status, code, cost, result)
-            TaskRepo.add_cost(job.task_id, {"success": "review", "cancelled": "cancelled"}.get(status, "failed"), cost)
-            runlog.append_wb(job.run_id, "end", status=status, exit_code=code)
+            self._finish_job(job, status, code, cost, result)
             if agents is not None and agents.engine == "codex" and not task.get("ssh_id"):
                 self._check_agent_results()
+
+    def _finish_job(self, job: Job, status: str, code: Optional[int] = None, cost: float = 0, result: str = "") -> None:
+        # 排队取消已在请求中收尾。重跑后，同一任务 ID 可能已经对应新的运行。
+        if self.jobs.get(job.task_id) is not job:
+            return
+        task_status = {"success": "review", "cancelled": "cancelled"}.get(status, "failed")
+        try:
+            runlog.append_wb(job.run_id, "end", status=status, exit_code=code)
+        except OSError:
+            log.warning("运行 %s 的结束日志写入失败", job.run_id)
+        RunRepo.finish(job.run_id, status, code, cost, result, task_status=task_status)
+        self.jobs.pop(job.task_id)
 
     def _check_agent_results(self) -> None:
         if self.stopping or (self.agent_results and not self.agent_results.done()):
@@ -368,22 +385,40 @@ class Runner:
         if not job:
             raise Conflict("任务未在执行")
         job.cancelled = True
+        if not job.started:
+            self._finish_job(job, "cancelled")
+            job.aio_task.cancel()
+            return
         if job.handle:  # 常驻进程里执行：中断当前轮次，不结束进程
             self._interrupt(job)
             return
-        if job.proc is None:  # 还在排队或准备中
+        if job.remote_id:
+            if job.remote_stop is None:
+                job.remote_stop = asyncio.create_task(self._stop_remote(job))
+            elif job.remote_stop.done() and job.proc:
+                self._terminate(job.proc)
+        elif job.proc:
+            self._terminate(job.proc)
+
+    @staticmethod
+    def _terminate(proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
             return
-        if job.remote:  # 远程任务：同时停掉服务器上的 CLI 进程
-            asyncio.create_task(transport.kill_remote(job.remote, job.run_id))
         try:
-            os.killpg(job.proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
-    async def kill_remote_now(self, task_id: int) -> None:
+    async def _stop_remote(self, job: Job) -> None:
+        # 先处理远程进程，再关闭本机承载输出的 SSH 进程。
+        await transport.kill_remote(job.remote, job.remote_id)
+        if job.proc:
+            self._terminate(job.proc)
+
+    async def wait_remote_stop(self, task_id: int) -> None:
         job = self.jobs.get(task_id)
-        if job and job.proc and job.remote:
-            await transport.kill_remote(job.remote, job.run_id)
+        if job and job.remote_stop:
+            await asyncio.shield(job.remote_stop)
 
     async def warm(self) -> None:
         """桌面应用启动时：提前拉起已安装引擎的常驻进程（失败不影响使用，发消息时会重试）。"""
@@ -400,15 +435,9 @@ class Runner:
         if self.agent_results is not None:
             self.agent_results.cancel()
             await asyncio.gather(self.agent_results, return_exceptions=True)
-        for job in list(self.jobs.values()):
-            job.cancelled = True
-            if job.proc is None:
-                continue
-            if job.remote:
-                await transport.kill_remote(job.remote, job.run_id)
-            try:
-                os.killpg(job.proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        jobs = list(self.jobs.values())
+        for job in jobs:
+            self.cancel(job.task_id)
+        await asyncio.gather(*(job.remote_stop for job in jobs if job.remote_stop), return_exceptions=True)
         for engine in REGISTRY.values():   # 关闭常驻进程（如 codex app-server）
             await engine.close()

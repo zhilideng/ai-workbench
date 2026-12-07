@@ -1,10 +1,13 @@
 // 任务：列表、打开 / 关闭、修改状态、执行 / 停止、删除
 import {api, apiq} from '../core/api.js';
+import {call, isNative} from '../core/native.js';
 
 export default {
   data(){ return {
       tasks:[], tq:'', sel:null, tasksRefreshCount:0, tasksRefreshApplied:0,
+      taskRequest:0, taskOpening:false,
       statusLabel:{todo:'待办',queued:'排队中',running:'执行中',review:'待验收',done:'已完成',failed:'失败',cancelled:'已取消',unreported:'结果未确认'},
+      manualStatuses:['todo','review','done','failed','cancelled'],
   }; },
   computed:{
     tasksById(){ return new Map(this.tasks.map(t=>[t.id,t])); },
@@ -52,24 +55,53 @@ export default {
       this.tasks=tasks;
     },
     async openTask(id){
+      const request=++this.taskRequest;
       this.sideOpen=false;
+      this.taskOpening=true;
+      let task;
+      try{
+        task=await apiq('/api/tasks/'+id);
+      }catch(e){
+        if (request===this.taskRequest) alert(e.message);
+        return;
+      }finally{
+        if (request===this.taskRequest) this.taskOpening=false;
+      }
+      if (request!==this.taskRequest) return;
       if (!this.sel) history.pushState({wbTask:id}, '');
       if (!this.sel || this.sel.id!==id){ this.logs={}; this.offsets={}; this.followup=''; this.editing=null; this.clearAtts(this.replyImgs); }
-      this.sel = await api('/api/tasks/'+id);
+      this.sel=task;
       this.prewarmSel();
       await this.pullLogs(true);
-      this.$nextTick(()=>this.$refs.replyInput && !this.isActive(this.sel) && this.$refs.replyInput.focus());
+      this.$nextTick(()=>{
+        if (request===this.taskRequest && !this.isActive(this.sel)) this.$refs.replyInput?.focus();
+      });
+    },
+    clearTaskSelection(){
+      this.taskRequest++;
+      this.taskOpening=false;
+      this.sel=null; this.showInfo=false; this.pv=null; this.editing=null;
     },
     closeTask(){
       // 打开任务时压入过一条历史记录：退回去，让浏览器后退键 / 触控板手势与按钮行为一致
-      if (this.sel && history.state && history.state.wbTask){ history.back(); return; }
-      this.sel=null; this.showInfo=false; this.pv=null; this.editing=null;
+      const back=this.sel && history.state?.wbTask;
+      this.clearTaskSelection();
+      if (back) history.back();
     },
     newTask(){ this.sideOpen=false; this.closeTask(); this.$nextTick(()=>this.$refs.promptInput && this.$refs.promptInput.focus()); },
-    async cancel(){ await api(`/api/tasks/${this.sel.id}/cancel`,{method:'POST'}); },
+    cancel(){ return this.quickCancel(this.sel); },
     async patch(body){
-      this.sel = {...await api('/api/tasks/'+this.sel.id,{method:'PATCH',body}), runs:this.sel.runs}; this.refreshTasks();
+      const request=this.taskRequest;
+      const updated=await api('/api/tasks/'+this.sel.id,{method:'PATCH',body});
+      this.refreshTasks();
+      if (request!==this.taskRequest) return;
+      this.sel={...updated, runs:this.sel.runs};
       if (['engine','model','effort','permission_mode'].some(k=>k in body)) this.prewarmSel();   // 设置变了：按新设置提前准备
+    },
+    async changeTaskStatus(event){
+      const select=event.target;
+      try{ await this.patch({status:select.value}); }
+      finally{ if (this.sel) select.value=this.sel.status; }
     },
     // 打开本机任务：后台提前恢复它的会话，写回复时就准备好了
     prewarmSel(){
@@ -82,7 +114,10 @@ export default {
       await api(`/api/tasks/${t.id}/run`,{method:'POST', body:{message:null}});
       this.refreshTasks();
     },
-    async quickCancel(t){ await api(`/api/tasks/${t.id}/cancel`,{method:'POST'}); },
+    async quickCancel(t){
+      await api(`/api/tasks/${t.id}/cancel`,{method:'POST'});
+      await this.tick();
+    },
     del(){ return this.delTask(this.sel); },
     canDeleteTask(t){
       return !!t && !this.isActive(t) && !this.isActive(this.tasksById.get(t.parent_task_id))
@@ -91,10 +126,21 @@ export default {
     async delTask(t){
       if (!this.canDeleteTask(t)) return;
       const children=this.agentChildren.has(t.id) ? '及其所有子会话' : '';
-      if (!confirm(`删除任务 #${t.id}「${t.title}」${children}？对话和运行日志会一并删除，无法恢复${t.branch?'（worktree 会移除，分支 '+t.branch+' 保留）':''}。`)) return;
-      await api('/api/tasks/'+t.id,{method:'DELETE'});
+      const worktree=t.branch ? '\n分支会保留。含本地改动的 worktree 会保留，干净的 worktree 会尝试移除。' : '';
+      if (!confirm(`删除任务 #${t.id}「${t.title}」${children}？对话和运行日志会一并删除，无法恢复。${worktree}`)) return;
+      const result=await api('/api/tasks/'+t.id,{method:'DELETE'});
       if (this.sel && this.sel.id===t.id) this.closeTask();
       this.refreshTasks();
+      const paths=result.retained_worktrees || [];
+      if (!paths.length) return;
+      const message=`任务已删除，以下 worktree 已保留\n\n${paths.join('\n')}`;
+      if (!isNative()) { alert(message); return; }
+      if (confirm(message+'\n\n在访达中打开？')){
+        for (const path of paths){
+          const reply=await call('reveal',path);
+          if (reply && !reply.ok) alert(reply.error+'\n'+path);
+        }
+      }
     },
   },
 };

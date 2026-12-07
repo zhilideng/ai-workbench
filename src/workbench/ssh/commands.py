@@ -81,18 +81,39 @@ def remote_shell(inner: str) -> str:
     return f'exec "${{SHELL:-/bin/sh}}" -lic {shlex.quote(inner)}'
 
 
-def remote_run_cmd(c: dict, cmd: list[str], run_id: int, extra_env: Optional[dict] = None) -> str:
-    """服务器上：进入远程目录，记下 pid（exec 后就是 CLI 本身的 pid），再执行 CLI。"""
+def remote_run_cmd(c: dict, cmd: list[str], remote_id: str, extra_env: Optional[dict] = None) -> str:
+    """记录本次运行的 PID 与启动时间，CLI 退出时移除记录。"""
     envp = (["env"] + [f"{k}={v}" for k, v in extra_env.items()]) if extra_env else []
-    inner = (f"find ~/{REMOTE_RUNS} -name '*.pid' -mtime +7 -delete 2>/dev/null; "
-             f"cd {remote_dir_expr(c['remote_dir'])} && mkdir -p ~/{REMOTE_RUNS} && echo $$ > ~/{REMOTE_RUNS}/{run_id}.pid"
-             f" && exec {shlex.join(envp + cmd)}")
-    return remote_shell(inner)
+    launch = (
+        'pidfile=$1; shift; '
+        'started=$(TZ=UTC0 LC_ALL=C ps -p "$$" -o lstart=) && [ -n "$started" ] || exit 1; '
+        'printf "%s\\n%s\\n" "$$" "$started" > "$pidfile" || exit 1; '
+        '[ ! -f "$pidfile.stop" ] || exit 143; '
+        'exec "$@"'
+    )
+    supervise = (
+        'pidfile="$HOME/$1"; shift; umask 077; '
+        'mkdir -p "${pidfile%/*}" || exit 1; '
+        'find "${pidfile%/*}" -name "*.pid.stop" -mtime +7 -delete 2>/dev/null; '
+        'trap \'rm -f "$pidfile" "$pidfile.stop"\' EXIT; '
+        f'sh -c {shlex.quote(launch)} sh "$pidfile" "$@"'
+    )
+    run = shlex.join(["sh", "-c", supervise, "sh", f"{REMOTE_RUNS}/{remote_id}.pid", *envp, *cmd])
+    return remote_shell(f"cd {remote_dir_expr(c['remote_dir'])} && {run}")
 
 
-def remote_kill_cmd(run_id: int) -> str:
-    f = f"~/{REMOTE_RUNS}/{run_id}.pid"
-    return f'p=$(cat {f} 2>/dev/null) && [ -n "$p" ] && {{ pkill -TERM -P "$p"; kill -TERM "$p"; }}; rm -f {f}'
+def remote_kill_cmd(remote_id: str) -> str:
+    # 停止可能先于 CLI 启动到达，先留标记，让稍后启动的 CLI 自行退出。
+    stop = (
+        'pidfile="$HOME/$1"; umask 077; '
+        'mkdir -p "${pidfile%/*}" && touch "$pidfile.stop" || exit 1; '
+        '[ -f "$pidfile" ] || exit 0; '
+        '{ IFS= read -r pid && IFS= read -r started; } < "$pidfile" || exit 0; '
+        'case "$pid" in ""|0|1|*[!0-9]*) exit 0;; esac; '
+        '[ -n "$started" ] && [ "$(TZ=UTC0 LC_ALL=C ps -p "$pid" -o lstart=)" = "$started" ] || exit 0; '
+        'pkill -TERM -P "$pid"; kill -TERM "$pid"'
+    )
+    return shlex.join(["sh", "-c", stop, "sh", f"{REMOTE_RUNS}/{remote_id}.pid"])
 
 
 def resume_in_terminal(c: dict, resume: str) -> str:

@@ -240,11 +240,11 @@ async def disconnect(cid: int, runner: "Runner") -> list[dict]:
     """断开：先停止正在这台服务器上执行的任务（连同服务器上的 CLI 进程），再关闭主连接。"""
     c = get(cid)
     for t in TaskRepo.active_on_conn(cid):
-        await runner.kill_remote_now(t["id"])  # 趁主连接还在，先结束服务器上的进程
         try:
             runner.cancel(t["id"])
         except Conflict:
             pass
+        await runner.wait_remote_stop(t["id"])  # 趁主连接还在，先结束服务器上的进程
     await asyncio.to_thread(transport.disconnect, c)
     return list_connections()
 
