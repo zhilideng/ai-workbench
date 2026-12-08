@@ -127,8 +127,9 @@ const app = Vue.createApp({
 for (const [name, c] of Object.entries(COMPONENTS)) app.component(name, c);
 const vm = app.mount('#app');
 
-// 给原生菜单调用（desktop/main.py）
+// 给原生菜单和通知调用（desktop/main.py）
 window.wb = {
+  openTask: id => vm.openTask(id),
   newTask: () => vm.newTask(),
   switchProject: () => vm.switchProject(),
   chooseProjectsRoot: () => vm.chooseProjectsRoot(),

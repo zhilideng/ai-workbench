@@ -213,6 +213,10 @@ def _events(client, t, i=-1):
 def test_remote_run_keeps_connection_and_transfer_status_on_failure(client, env, monkeypatch):
     from workbench.ssh import transport
 
+    updates = []
+    client.portal.call(setattr, client.app.state.runner, "on_run_update",
+                       lambda task_id, run_id, event: updates.append((task_id, run_id, event)))
+
     async def connect(conn):
         return None
 
@@ -240,11 +244,18 @@ def test_remote_run_keeps_connection_and_transfer_status_on_failure(client, env,
     ]
     assert activities[-1]["label"] == "本轮执行失败"
     assert finished["last_run_id"] == run_id
+    assert client.portal.call(lambda: updates[-1]) == (
+        task["id"], run_id, {"subtype": "end", "status": "failed", "task_title": "远程检查"},
+    )
 
 
 def test_codex_app_server(client, tmp_path, monkeypatch):
     import json
     import sys
+
+    updates = []
+    client.portal.call(setattr, client.app.state.runner, "on_run_update",
+                       lambda task_id, run_id, event: updates.append((task_id, run_id, event)))
     fake = tmp_path / "codex"
     fake.write_text(FAKE_APP_SERVER.format(python=sys.executable))
     fake.chmod(0o755)
@@ -303,10 +314,14 @@ def test_codex_app_server(client, tmp_path, monkeypatch):
     t = _wait(client, tid)
     ev = _events(client, t)
     assert any(e.get("subtype") == "approval_done" and e["decision"] == "accept" for e in ev)
-    updates = client.get(activity_url, params={"activity": True, "offset": activity["offset"]}).json()["events"]
-    results = [row for row in updates if row["key"] == f"approval:{approval['id']}"]
+    activity_updates = client.get(activity_url, params={"activity": True, "offset": activity["offset"]}).json()["events"]
+    results = [row for row in activity_updates if row["key"] == f"approval:{approval['id']}"]
     assert len(results) == 1 and results[0]["label"] == "操作已批准" and "approval" not in results[0]
     assert t["status"] == "review"
+    run_updates = client.portal.call(lambda: [event for task_id, rid, event in updates if (task_id, rid) == (tid, run_id)])
+    assert [event["subtype"] for event in run_updates] == ["queued", "approval", "approval_done", "end"]
+    assert run_updates[1]["id"] == run_updates[2]["id"] == approval["id"]
+    assert run_updates[-1] == {"subtype": "end", "status": "review", "task_title": "hi"}
 
     # 停止：中断当前轮次，进程保留
     client.post(f"/api/tasks/{tid}/run", json={"message": "slow"})

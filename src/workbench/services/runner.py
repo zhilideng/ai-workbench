@@ -13,7 +13,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from uuid import uuid4
 
 from workbench.core.errors import BadRequest, Conflict, NotFound
@@ -131,6 +131,7 @@ class Runner:
         self.sem = asyncio.Semaphore(max_concurrent or get_settings().max_concurrent)
         self.agent_results: asyncio.Task | None = None
         self.stopping = False
+        self.on_run_update: Callable[[int, int, dict], None] | None = None
 
     # ---- 查询
     def is_running(self, task_id: int) -> bool:
@@ -162,6 +163,7 @@ class Runner:
         images = [i for i in (images or []) if Path(i).is_file()]
         run_id = RunRepo.enqueue(task_id, prompt, images)
         job = self.jobs[task_id] = Job(task_id, run_id)
+        self._run_update(job, {"subtype": "queued"})
         job.aio_task = asyncio.create_task(self._run(job, task, cli_prompt, task["session_id"] if resume else None, images,
                                                      shown=prompt))
         return run_id
@@ -266,6 +268,13 @@ class Runner:
         if not job or not job.handle or not job.handle.decide or not job.handle.decide(approval_id, decision):
             raise Conflict("这个审批已处理或已失效")
 
+    def _run_update(self, job: Job, event: dict) -> None:
+        if self.on_run_update is not None:
+            try:
+                self.on_run_update(job.task_id, job.run_id, event)
+            except Exception:
+                log.warning("转发运行 %s 的提醒事件失败", job.run_id)
+
     async def _pump_stderr(self, proc, run_id: int, remote: bool) -> None:
         async for line in proc.stderr:
             if line.startswith(b"Reading additional input from stdin"):
@@ -322,6 +331,9 @@ class Runner:
                             f.flush()
                             continue
                         runlog.write_event(f, ev)
+                        if (job.handle and not remote and not job.cancelled and ev.get("type") == "wb"
+                                and ev.get("subtype") in ("approval", "approval_done")):
+                            self._run_update(job, {**ev, "task_title": task["title"]})
                         old_sid = st.sid
                         engine.parse_event(ev, st)
                         progress = event_progress(engine.name, ev)
@@ -350,11 +362,12 @@ class Runner:
                     agents.close()
                 except Exception as e:  # noqa: BLE001
                     log.warning("任务 %s 的子会话日志收尾失败 (%s)", job.task_id, type(e).__name__)
-            self._finish_job(job, status, code, cost, result)
+            self._finish_job(job, status, code, cost, result, task_title=task["title"])
             if agents is not None and agents.engine == "codex" and not task.get("ssh_id"):
                 self._check_agent_results()
 
-    def _finish_job(self, job: Job, status: str, code: Optional[int] = None, cost: float = 0, result: str = "") -> None:
+    def _finish_job(self, job: Job, status: str, code: Optional[int] = None, cost: float = 0, result: str = "",
+                    *, task_title: str = "") -> None:
         # 排队取消已在请求中收尾。重跑后，同一任务 ID 可能已经对应新的运行。
         if self.jobs.get(job.task_id) is not job:
             return
@@ -365,6 +378,7 @@ class Runner:
             log.warning("运行 %s 的结束日志写入失败", job.run_id)
         RunRepo.finish(job.run_id, status, code, cost, result, task_status=task_status)
         self.jobs.pop(job.task_id)
+        self._run_update(job, {"subtype": "end", "status": task_status, "task_title": task_title})
 
     def _check_agent_results(self) -> None:
         if self.stopping or (self.agent_results and not self.agent_results.done()):
@@ -390,6 +404,7 @@ class Runner:
             job.aio_task.cancel()
             return
         if job.handle:  # 常驻进程里执行：中断当前轮次，不结束进程
+            self._run_update(job, {"subtype": "approvals_closed"})
             self._interrupt(job)
             return
         if job.remote_id:

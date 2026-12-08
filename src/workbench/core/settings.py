@@ -106,6 +106,11 @@ class Settings:
         return int(os.environ.get("WB_MAX_CONCURRENT") or self._store.get("max_concurrent") or 4)
 
     @property
+    def disabled_task_notifications(self) -> set[str]:
+        stored = self._store.get("disabled_task_notifications")
+        return {kind for kind in stored if isinstance(kind, str)} if isinstance(stored, list) else set()
+
+    @property
     def keychain_service(self) -> str:
         return os.environ.get("WB_KEYCHAIN_SERVICE", "workbench-ssh")
 

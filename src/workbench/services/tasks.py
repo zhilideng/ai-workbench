@@ -41,6 +41,12 @@ def list_tasks(project: Optional[str] = None) -> list[dict]:
     return TaskRepo.list(project)
 
 
+def task_status(task_id: int) -> tuple[str, int | None] | None:
+    """核对桌面上的运行结果提醒是否仍对应任务的最新状态。"""
+    task = TaskRepo.get_view(task_id)
+    return (task["status"], task["last_run_id"]) if task else None
+
+
 def get_task(task_id: int) -> dict:
     t = TaskRepo.get_view(task_id)
     if not t:

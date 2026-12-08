@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import logging.handlers
 import sys
 from pathlib import Path
+from threading import Thread
 from typing import Optional
 
 from workbench import APP_NAME, __version__
+from workbench.core.errors import Conflict
 from workbench.core.settings import configure
 from workbench.core.shell import adopt_login_path
 
@@ -69,8 +72,12 @@ def main(argv: Optional[list[str]] = None) -> None:
     from workbench.desktop.server import EmbeddedServer, preferred_port
 
     state: dict = {}
+
+    def on_runner(runner):
+        state.update(runner=runner, loop=asyncio.get_running_loop())
+
     token = new_token()
-    app = TokenGuard(create_app(on_runner=lambda r: state.update(runner=r), warm=True), token)
+    app = TokenGuard(create_app(on_runner=on_runner, warm=True), token)
     server = EmbeddedServer(app, port=preferred_port(str(settings.paths.data)))
     server.start()
     log.info("本地服务 %s", server.url)
@@ -80,6 +87,25 @@ def main(argv: Optional[list[str]] = None) -> None:
         APP_NAME, f"{server.url}/?wb_token={token}", js_api=bridge,
         width=1380, height=900, min_size=(960, 620), background_color="#F4F5F7", text_select=True)
     bridge._attach(window)
+
+    def open_notification_task(task_id: int):
+        # pywebview 等待 WKWebView 执行 JS，不能在 AppKit 主线程调用。
+        def show():
+            window.restore()
+            window.show()
+            window.evaluate_js(f"window.wb?.openTask({task_id}); undefined")
+
+        Thread(target=show, name="workbench-open-notification", daemon=True).start()
+
+    def decide_approval(task_id: int, approval_id: str, decision: str, run_id: int):
+        def apply():
+            try:
+                state["runner"].decide(task_id, approval_id, decision, run_id)
+            except Conflict:
+                # 通知显示后，请求可能已在会话里处理，或这一轮已结束。
+                pass
+
+        state["loop"].call_soon_threadsafe(apply)
 
     def on_closing():
         runner = state.get("runner")
@@ -94,11 +120,21 @@ def main(argv: Optional[list[str]] = None) -> None:
     def js(code: str):
         return lambda: window.evaluate_js(code)
 
+    notifications = None
+    try:
+        from workbench.desktop.notifications import TaskNotifications
+
+        notifications = TaskNotifications(open_notification_task, decide_approval, settings)
+        state["loop"].call_soon_threadsafe(setattr, state["runner"], "on_run_update", notifications.runner_update)
+    except Exception as e:
+        log.warning("任务提醒初始化失败 (%s)", type(e).__name__)
+
     menu = [
         Menu("工作台", [
             MenuAction("新任务", js("window.wb && window.wb.newTask()")),
             MenuAction("切换项目…", js("window.wb && window.wb.switchProject()")),
             MenuSeparator(),
+            *([MenuAction("任务提醒…", notifications.preferences)] if notifications else []),
             MenuAction("选择项目目录…", js("window.wb && window.wb.chooseProjectsRoot()")),
             MenuAction("在访达中打开数据目录", lambda: bridge.reveal(str(settings.paths.data))),
             MenuSeparator(),
@@ -110,6 +146,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         webview.start(debug=args.debug, private_mode=False, storage_path=str(settings.paths.data / "webview"),
                       menu=menu, localization={"global.quitConfirmation": "确定退出？"})
     finally:
+        if notifications is not None:
+            notifications.close()
         log.info("窗口已关闭，正在停止本地服务")
         server.stop()
         lock.release()
