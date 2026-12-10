@@ -256,7 +256,7 @@ class ClaudeServer:
     async def turn(self, task: dict, prompt: str, resume_sid: Optional[str], images: list[str], cwd: str,
                    instructions: str, handle: TurnHandle, uploads_dir: str = "") -> AsyncIterator[str]:
         """发送一条消息，逐行产出 stream-json 事件，直到这一轮的 result。"""
-        key = self.key(task, cwd, instructions, uploads_dir if images else "")   # 图片在项目外，需 --add-dir 放行
+        key = self.key(task, cwd, instructions, uploads_dir if images else "")   # 附件在项目外，需 --add-dir 放行
         fork_at = task.get("fork_at") or ""
         if resume_sid and resume_sid in self.resuming:   # 打开任务时已在后台启动：等它完成
             await asyncio.gather(self.resuming[resume_sid], return_exceptions=True)
@@ -291,8 +291,8 @@ class ClaudeServer:
             s.queue.get_nowait()
         approvals: dict[str, dict] = {}   # 审批编号 -> can_use_tool 请求
         try:
-            from workbench.engines.claude import with_images   # 避免循环引用
-            self._write(s, {"type": "user", "message": {"role": "user", "content": with_images(prompt, images)},
+            from workbench.engines.claude import with_attachments   # 避免循环引用
+            self._write(s, {"type": "user", "message": {"role": "user", "content": with_attachments(prompt, images)},
                             "parent_tool_use_id": None, "session_id": s.sid})
             await s.proc.stdin.drain()
             handle.interrupt = lambda: self._control(s, {"subtype": "interrupt"})

@@ -224,7 +224,7 @@ def test_remote_run_keeps_connection_and_transfer_status_on_failure(client, env,
         raise RuntimeError("测试上传失败")
 
     monkeypatch.setattr(transport, "connect", connect)
-    monkeypatch.setattr(transport, "upload_images", upload)
+    monkeypatch.setattr(transport, "upload_files", upload)
     connection, = client.post("/api/projects/alpha/ssh", json={
         "name": "测试服务器", "host": "example.test", "remote_dir": "/tmp",
     }).json()
@@ -262,8 +262,12 @@ def test_codex_app_server(client, tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_BIN", str(fake))
     find_bin.cache_clear()
 
+    document = client.post("/api/uploads?name=notes.pdf", content=b"%PDF-1.4\n",
+                           headers={"Content-Type": "application/pdf"}).json()
+    image = client.post("/api/uploads?name=screen.png", content=b"image",
+                        headers={"Content-Type": "image/png"}).json()
     tid = client.post("/api/tasks", json={"project": "alpha", "prompt": "hi", "engine": "codex",
-                                          "run_now": True}).json()["id"]
+                                          "images": [document["path"], image["path"]], "run_now": True}).json()["id"]
     t = _wait(client, tid)
     assert t["status"] == "review" and t["session_id"] == "th-A"
     assert t["progress"] == 100 and t["parent_task_id"] is None
@@ -275,6 +279,9 @@ def test_codex_app_server(client, tmp_path, monkeypatch):
         ("初始化工具服务", "running"), ("工具服务已就绪", "done"),
     ]
     ev = _events(client, t)
+    recorded = next(e for e in ev if e.get("subtype") == "start")
+    assert recorded["files"] == [{"name": "notes.pdf", "url": document["url"]}]
+    assert recorded["images"] == [image["url"]]
     assert [e["text"] for e in ev if e.get("subtype") == "delta"] == ["你", "好"]   # 逐字输出
     done = [e["item"] for e in ev if e.get("type") == "item.completed"]
     # 完整展示：思考（增量 + 摘要 + 正文）、计划、警告、diff、其他条目都在；用户自己的消息不重复记录
@@ -338,6 +345,8 @@ def test_codex_app_server(client, tmp_path, monkeypatch):
     assert start["approvalPolicy"] == "on-request" and start["sandbox"] == "workspace-write" and start["cwd"]
     turn = next(r for r in reqs if r.get("method") == "turn/start")["params"]
     assert turn["sandboxPolicy"] == {"type": "workspaceWrite"} and turn["approvalPolicy"] == "on-request"
+    assert document["path"] in turn["input"][0]["text"]
+    assert turn["input"][1:] == [{"type": "localImage", "path": image["path"]}]
     assert {"id": 900, "result": {"decision": "accept"}}.items() <= next(r for r in reqs if r.get("id") == 900).items()
     find_bin.cache_clear()
 

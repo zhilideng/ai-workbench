@@ -18,7 +18,7 @@ class TaskIn(BaseModel):
     ssh_id: int = 0                   # 执行位置：0 = 本机；否则为共享 SSH 连接 id
     source_path: str = ""
     run_now: bool = False
-    images: list[str] = []
+    images: list[str] = []  # 上传附件的路径，沿用历史字段名。
 
 
 class TaskPatch(BaseModel):
@@ -59,7 +59,7 @@ class RunIn(BaseModel):
     engine: Optional[str] = None
     # 编辑某条已发送的消息：回退到该消息之前，用新内容重新发送（该条及之后的记录会被替换）
     edit_run_id: Optional[int] = None
-    images: Optional[list[str]] = None  # 本条消息附带的图片（/api/uploads 返回的 path）
+    images: Optional[list[str]] = None  # 本条消息的附件（/api/uploads 返回的 path）
 
 
 class SshIn(BaseModel):

@@ -9,6 +9,7 @@ import signal
 from pathlib import Path
 from typing import Optional
 
+from workbench.core.attachments import image_type, with_files
 from workbench.core.errors import BadRequest, WorkbenchError
 from workbench.core.shell import child_env, find_bin
 from workbench.engines.base import CommandSpec, Engine, EventReader, RunState
@@ -104,7 +105,7 @@ class CodexEngine(Engine):
                 "codex_default_effort": codex_config().get("model_reasoning_effort", "")}
 
     def build_cmd(self, spec: CommandSpec) -> list[str]:
-        t, prompt = spec.task, spec.prompt
+        t, prompt = spec.task, with_files(spec.prompt, spec.images)
         mode = t.get("permission_mode") or "acceptEdits"
         if spec.ssh_context and not spec.resume_sid:  # codex 没有追加系统提示的参数：新会话时放在提示词前面
             prompt = f"{spec.ssh_context}\n\n---\n\n{prompt or DEFAULT_IMAGE_PROMPT}"
@@ -119,8 +120,9 @@ class CodexEngine(Engine):
             cmd += ["-m", t["model"]]
         if t.get("effort"):
             cmd += ["-c", f'model_reasoning_effort="{t["effort"]}"']
-        for img in spec.images:
-            cmd += ["-i", img]
+        for path in spec.images:
+            if image_type(path):
+                cmd += ["-i", path]
         return cmd + ["--", prompt or DEFAULT_IMAGE_PROMPT]  # -i 可接多个值，用 -- 隔开提示词
 
     def mask_prompt(self, cmd: list[str]) -> list[str]:

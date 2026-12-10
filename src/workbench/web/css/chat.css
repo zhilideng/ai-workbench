@@ -1,5 +1,12 @@
 /* 任务对话 */
 /* ---------- 对话 ---------- */
+.conversation-main{position:relative}
+.file-drop-overlay{position:absolute;inset:0;z-index:51;display:grid;place-items:center;pointer-events:none;background:rgba(231,244,255,.69)}
+.file-drop-overlay span{display:flex;align-items:center;gap:7px;padding:7px 13px;border:1px solid #cbddee;border-radius:10px;background:#f4faff;color:#243a53;font-size:14px;font-weight:600;box-shadow:0 2px 8px rgba(36,58,83,.12)}
+@media (prefers-color-scheme:dark){
+  .file-drop-overlay{background:rgba(21,41,66,.73)}
+  .file-drop-overlay span{background:#243c57;border-color:#496984;color:#e1effc}
+}
 .task-info{max-width:820px;width:100%;align-self:center;background:var(--panel);border-radius:12px;box-shadow:0 0 0 1px var(--line),var(--sh-card);padding:12px 16px;display:grid;grid-template-columns:84px 1fr;gap:8px 12px;font-size:12.5px;margin:12px 0 0}
 .task-info .k{color:var(--muted)}
 .task-info select{border:0;box-shadow:0 0 0 1px var(--line);background:var(--field);border-radius:6px;padding:2px 6px;font-size:12px}

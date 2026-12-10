@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -14,10 +15,12 @@ from workbench import __version__
 from workbench.api.routes import ROUTERS
 from workbench.core.errors import WorkbenchError
 from workbench.db import init_db
+from workbench.services import uploads
 from workbench.services.runner import Runner
 from workbench.ssh.keychain import ensure_askpass
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+log = logging.getLogger(__name__)
 
 
 class WebFiles(StaticFiles):
@@ -37,13 +40,19 @@ def create_app(on_runner: Optional[callable] = None, warm: bool = False) -> Fast
     async def lifespan(app: FastAPI):
         init_db()
         ensure_askpass()
+        try:
+            await asyncio.to_thread(uploads.purge_draft_uploads)
+        except OSError:
+            log.exception("清理过期草稿附件失败")
         app.state.runner = Runner()
         if on_runner:
             on_runner(app.state.runner)
         if warm:
             asyncio.create_task(app.state.runner.warm())
-        yield
-        await app.state.runner.shutdown()
+        try:
+            yield
+        finally:
+            await app.state.runner.shutdown()
 
     app = FastAPI(title="AI Workbench", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
 

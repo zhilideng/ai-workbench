@@ -158,7 +158,7 @@ class Runner:
         else:
             prompt = (task["description"] or task["title"]) + (f"\n\n补充说明：\n{message}" if message else "")
         cli_prompt = handoff_prompt(history, prompt) if history else prompt
-        if not resume:  # 新会话：带上任务首条消息的图片
+        if not resume:  # 新会话：带上任务首条消息的附件
             images = TaskRepo.images(task) + (images or [])
         images = [i for i in (images or []) if Path(i).is_file()]
         run_id = RunRepo.enqueue(task_id, prompt, images)
@@ -184,7 +184,7 @@ class Runner:
             rimgs, rdir = [], None
             if images:
                 async with _remote_step(job.run_id, "upload"):
-                    rimgs, rdir = await transport.upload_images(conn, images)
+                    rimgs, rdir = await transport.upload_files(conn, images)
             # 远程任务不附带本机的 SSH 连接说明（命令里的 askpass 路径在服务器上不存在）
             cli = engine.build_cmd(CommandSpec(task, prompt, resume_sid, rimgs, rdir, "", engine.remote_bin(conn)))
             job.remote_id = uuid4().hex
@@ -202,7 +202,7 @@ class Runner:
                 return lines, None, engine, False
             cli = argv = engine.build_cmd(CommandSpec(task, prompt, resume_sid, images, str(uploads.uploads_dir()), ssh_ctx))
             env = child_env()
-        if job.cancelled:  # 上传图片期间被停止
+        if job.cancelled:  # 上传附件期间被停止
             raise asyncio.CancelledError
         self._log_start(job, engine, task, cwd_label, conn, resume_sid, images, shown, prompt,
                         (f"[ssh {conn['name']}] " if conn else "") + " ".join(engine.mask_prompt(cli)))
@@ -221,8 +221,8 @@ class Runner:
                    images: list[str], shown: str, prompt: str, cmd: str) -> None:
         runlog.append_wb(job.run_id, "start", cwd=cwd_label, remote=conn["name"] if conn else "",
                          engine=engine.name, model=task["model"] or "", effort=task.get("effort") or "",
-                         resume=bool(resume_sid), images=[uploads.url_of(i) for i in images],
-                         cmd=cmd, prompt=shown, handoff=prompt != shown)
+                         resume=bool(resume_sid), cmd=cmd, prompt=shown, handoff=prompt != shown,
+                         **uploads.describe(images))
 
     @staticmethod
     async def _proc_lines(proc):

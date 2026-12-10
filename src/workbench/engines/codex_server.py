@@ -20,6 +20,7 @@ import signal
 import time
 from typing import AsyncIterator, Optional
 
+from workbench.core.attachments import image_type, with_files
 from workbench.core.shell import child_env, find_bin
 from workbench.engines.agents import codex_agents
 from workbench.engines.base import ServerUnavailable, TurnHandle
@@ -433,8 +434,8 @@ class CodexServer:
             self._touch()
         approvals: dict[str, object] = {}   # 界面上的审批编号 -> app-server 请求 id
         try:
-            inputs = [{"type": "text", "text": prompt or "请查看附带的图片。", "text_elements": []}]
-            inputs += [{"type": "localImage", "path": p} for p in images]
+            inputs = [{"type": "text", "text": with_files(prompt, images) or "请查看附带的图片。", "text_elements": []}]
+            inputs += [{"type": "localImage", "path": p} for p in images if image_type(p)]
             # 预建会话的设置与这一轮完全一致，第一轮不再重复传（实测首字更稳定）；其余情况带上设置，中途改了也能生效
             params = {"threadId": tid, "input": inputs, **({} if warmed else turn_params)}
             res = await self.request("turn/start", params)

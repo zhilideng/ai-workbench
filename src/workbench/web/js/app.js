@@ -19,13 +19,14 @@ import ssh from './features/ssh.js';
 import tasks from './features/tasks.js';
 
 import agentSessions from './components/agent-sessions.js';
+import attachmentStrip from './components/attachment-strip.js';
 import icon from './components/icon.js';
 import modelPicker from './components/model-picker.js';
 import runActivity from './components/run-activity.js';
 import statusGlyph from './components/status-glyph.js';
 
 const FEATURES = [format, models, projects, tasks, sidebar, board, composer, conversation, logs, attachments, preview, ssh, quota];
-const COMPONENTS = {ic: icon, sg: statusGlyph, 'agent-sessions': agentSessions, 'model-picker': modelPicker, 'run-activity': runActivity};
+const COMPONENTS = {ic: icon, sg: statusGlyph, 'agent-sessions': agentSessions, 'attachment-strip': attachmentStrip, 'model-picker': modelPicker, 'run-activity': runActivity};
 
 const app = Vue.createApp({
   mixins: FEATURES,
@@ -96,9 +97,12 @@ const app = Vue.createApp({
     window.addEventListener('focus', ()=>this.prewarmDraft());
     document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) this.prewarmDraft(); });
     document.addEventListener('click', this.openLocalLink);
-    // 文件拖到输入框以外的地方时，不要让窗口直接打开它
+    // 阻止接收区之外的文件拖放触发页面跳转
     ['dragover','drop'].forEach(t=>window.addEventListener(t, e=>{
-      if (!e.defaultPrevented && [...(e.dataTransfer?.types||[])].includes('Files')){ e.preventDefault(); if (t==='drop') this.fileOver=''; }
+      if (e.defaultPrevented || ![...(e.dataTransfer?.types||[])].includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect='none';
+      this.fileOver='';
     }));
     document.addEventListener('mousedown', e=>{
       if (this.pswOpen && this.$refs.psw && !this.$refs.psw.contains(e.target)) this.pswOpen=false;
@@ -114,6 +118,7 @@ const app = Vue.createApp({
       else if (e.key==='Escape' && this.sourcesOpen) this.sourcesOpen=false;
       else if (e.key==='Escape' && this.sideOpen) this.sideOpen=false;
       else if (e.key==='Escape' && this.pv) this.pv=null;
+      else if (e.key==='Escape' && this.attachmentPanel) this.closeAttachmentPreview();
       else if (e.key==='Escape' && this.ssh.open){ if (this.ssh.confirmDel||this.ssh.confirmDisc){ this.ssh.confirmDel=this.ssh.confirmDisc=null; } else if (this.ssh.form && this.ssh.list.length) this.cancelSshForm(); else this.closeSsh(); }
       else if (this.pv && (e.key==='+'||e.key==='=')) this.pvZoom(1.25);
       else if (this.pv && e.key==='-') this.pvZoom(1/1.25);

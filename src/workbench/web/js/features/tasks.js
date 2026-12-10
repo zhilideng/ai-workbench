@@ -61,6 +61,8 @@ export default {
       let task;
       try{
         task=await apiq('/api/tasks/'+id);
+        if (request!==this.taskRequest) return;
+        if (!task.agent_id) await this.prepareReplyDraft(task.id);
       }catch(e){
         if (request===this.taskRequest) alert(e.message);
         return;
@@ -69,7 +71,7 @@ export default {
       }
       if (request!==this.taskRequest) return;
       if (!this.sel) history.pushState({wbTask:id}, '');
-      if (!this.sel || this.sel.id!==id){ this.logs={}; this.offsets={}; this.followup=''; this.editing=null; this.clearAtts(this.replyImgs); }
+      if (this.sel?.id!==task.id){ this.logs={}; this.offsets={}; this.editing=null; }
       this.sel=task;
       this.prewarmSel();
       await this.pullLogs(true);
@@ -130,6 +132,7 @@ export default {
       if (!confirm(`删除任务 #${t.id}「${t.title}」${children}？对话和运行日志会一并删除，无法恢复。${worktree}`)) return;
       const result=await api('/api/tasks/'+t.id,{method:'DELETE'});
       if (this.sel && this.sel.id===t.id) this.closeTask();
+      await this.forgetReplyDraft(t.id);
       this.refreshTasks();
       const paths=result.retained_worktrees || [];
       if (!paths.length) return;

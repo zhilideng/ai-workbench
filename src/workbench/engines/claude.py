@@ -4,6 +4,7 @@ from __future__ import annotations
 import shlex
 from typing import Optional
 
+from workbench.core.attachments import image_type, with_files
 from workbench.engines.base import CommandSpec, Engine, EventReader, RunState
 from workbench.engines.claude_server import close_server, get_server
 
@@ -13,7 +14,9 @@ ROOT_BYPASS_HINT = (ROOT_BYPASS_MSG + "。可以：① 改用非 root 用户登�
                     "③ 在该 SSH 连接里勾选「允许以 root 全部放行」（会以 IS_SANDBOX=1 启动 claude，AI 将拥有服务器的完全 root 权限）。")
 
 
-def with_images(prompt: str, images: list[str]) -> str:
+def with_attachments(prompt: str, attachments: list[str]) -> str:
+    prompt = with_files(prompt, attachments)
+    images = [path for path in attachments if image_type(path)]
     if not images:
         return prompt
     return (prompt or "请查看附带的图片。") + "\n\n附带图片（用 Read 工具查看）：\n" + "\n".join(f"- {i}" for i in images)
@@ -29,9 +32,9 @@ class ClaudeEngine(Engine):
     def build_cmd(self, spec: CommandSpec) -> list[str]:
         t = spec.task
         # --include-partial-messages：逐字输出回复（与直接用 CLI 一样边生成边显示），而不是整条消息生成完才出现
-        cmd = [spec.binary or self.bin, "-p", with_images(spec.prompt, spec.images), "--output-format", "stream-json", "--verbose",
+        cmd = [spec.binary or self.bin, "-p", with_attachments(spec.prompt, spec.images), "--output-format", "stream-json", "--verbose",
                "--include-partial-messages"]
-        if spec.images and spec.uploads_dir:  # 图片不在项目目录内，需显式放行读取
+        if spec.images and spec.uploads_dir:  # 附件不在项目目录内，需显式放行读取
             cmd += ["--add-dir", spec.uploads_dir]
         cmd += ["--permission-mode", t.get("permission_mode") or "acceptEdits"]
         if spec.ssh_context:

@@ -17,10 +17,12 @@ export async function api(url, opt = {}) {
 // 出错时只抛异常，由调用方显示（弹窗里的表单、后台刷新）
 export const apiq = request;
 
-// 上传图片：请求体为文件原始字节，返回 {path, url, name, size}
-export async function upload(file) {
-  const r = await fetch('/api/uploads?name=' + encodeURIComponent(file.name || 'image.png'),
-                        {method: 'POST', headers: {'Content-Type': file.type}, body: file});
+// 上传附件：请求体为文件原始字节，返回 {path, url, name, size}
+export async function upload(file, draft=false) {
+  const query=new URLSearchParams({name:file.name || '附件'});
+  if (draft) query.set('draft','true');
+  const r = await fetch('/api/uploads?' + query,
+                        {method: 'POST', headers: {'Content-Type': file.type || 'application/octet-stream'}, body: file});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;

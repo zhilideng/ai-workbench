@@ -28,7 +28,7 @@ class CommandSpec:
     prompt: str
     resume_sid: Optional[str] = None
     images: list[str] = field(default_factory=list)
-    uploads_dir: Optional[str] = None      # 图片所在目录（claude 需要 --add-dir 放行）
+    uploads_dir: Optional[str] = None      # 附件所在目录（Claude 需要 --add-dir 放行）
     ssh_context: str = ""                  # 给 AI 的 SSH 连接说明，空 = 无
     binary: Optional[str] = None           # 远程执行时用服务器上的路径；None = 本机查找到的路径
 

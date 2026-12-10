@@ -253,8 +253,95 @@ def test_upload_roundtrip(client):
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
     r = client.post("/api/uploads?name=a.png", content=png, headers={"Content-Type": "image/png"})
     assert r.status_code == 200, r.text
-    assert client.get(r.json()["url"]).content == png
-    assert client.post("/api/uploads?name=a.txt", content=b"x", headers={"Content-Type": "text/plain"}).status_code == 400
+    image = client.get(r.json()["url"])
+    assert image.content == png and image.headers["content-type"] == "image/png"
+
+
+def test_document_upload_is_downloadable_from_task(client):
+    name = "第八章 局域网.pdf"
+    data = b"%PDF-1.4\n"
+    response = client.post("/api/uploads", params={"name": name}, content=data,
+                           headers={"Content-Type": "application/pdf"})
+    assert response.status_code == 200, response.text
+    attachment = response.json()
+    download = client.get(attachment["url"])
+    assert download.content == data
+    assert download.headers["content-type"] == "application/octet-stream"
+    assert download.headers["content-disposition"].startswith("attachment;")
+    assert download.headers["x-content-type-options"] == "nosniff"
+
+    task = client.post("/api/tasks", json={"project": "alpha", "prompt": "查看文档",
+                                          "images": [attachment["path"]]}).json()
+    details = client.get(f"/api/tasks/{task['id']}").json()
+    assert details["image_urls"] == []
+    assert details["file_attachments"] == [{"name": name, "url": attachment["url"]}]
+    assert client.delete(f"/api/tasks/{task['id']}").status_code == 200
+    assert client.get(attachment["url"]).status_code == 404
+
+
+def test_preview_uploaded_pdf_renders_each_page(client, tmp_path):
+    import struct
+
+    import pytest
+
+    quartz = pytest.importorskip("Quartz")
+    from Foundation import NSURL
+
+    pdf = tmp_path / "附件.pdf"
+    bounds = quartz.CGRectMake(0, 0, 180, 240)
+    context = quartz.CGPDFContextCreateWithURL(NSURL.fileURLWithPath_(str(pdf)), bounds, None)
+    for color in ((1, 0, 0), (0, 0, 1)):
+        quartz.CGPDFContextBeginPage(context, None)
+        quartz.CGContextSetRGBFillColor(context, *color, 1)
+        quartz.CGContextFillRect(context, bounds)
+        quartz.CGPDFContextEndPage(context)
+    quartz.CGPDFContextClose(context)
+    upload = client.post("/api/uploads", params={"name": pdf.name}, content=pdf.read_bytes(),
+                         headers={"Content-Type": "application/pdf"})
+    assert upload.status_code == 200
+    preview = upload.json()["url"] + "/preview"
+    metadata = client.get(preview).json()
+    assert metadata == {"pages": 2, "page_sizes": [[180, 240], [180, 240]]}
+    first = client.get(preview + "/1")
+    second = client.get(preview + "/2")
+    assert first.headers["content-type"] == "image/png"
+    assert first.content.startswith(b"\x89PNG") and second.content.startswith(b"\x89PNG")
+    assert first.content != second.content
+    thumbnail = client.get(preview + "/1", params={"size": 360})
+    assert thumbnail.headers["content-type"] == "image/png"
+    assert struct.unpack(">II", thumbnail.content[16:24]) == (270, 360)
+    assert client.get(preview + "/1", params={"size": 2000}).status_code == 422
+    assert client.get(preview + "/3").status_code == 404
+
+
+def test_cleanup_expires_only_unused_draft_uploads(client):
+    import os
+    import time
+    from pathlib import Path
+
+    from workbench.db.repositories import RunRepo
+    from workbench.services import uploads
+
+    def upload(draft=True):
+        response = client.post("/api/uploads", params={"name": "draft.pdf", "draft": draft},
+                               content=b"%PDF-1.4\n", headers={"Content-Type": "application/pdf"})
+        assert response.status_code == 200
+        return Path(response.json()["path"])
+
+    abandoned, sent, recent, regular = upload(), upload(), upload(), upload(False)
+    task = client.post("/api/tasks", json={"project": "alpha", "prompt": "回复附件"}).json()
+    RunRepo.enqueue(task["id"], "已发送的图片", [str(sent)])
+    now = time.time()
+    expired = now - 4 * 24 * 60 * 60
+    fresh = now - 2 * 24 * 60 * 60
+    os.utime(recent, (fresh, fresh))
+    for image in (abandoned, sent, regular):
+        os.utime(image, (expired, expired))
+
+    uploads.purge_draft_uploads()
+
+    assert not abandoned.exists()
+    assert all(image.is_file() for image in (sent, recent, regular))
 
 
 def test_ssh_crud(client):

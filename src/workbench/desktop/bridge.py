@@ -2,15 +2,17 @@
 业务数据仍然走 HTTP API。"""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
 import webview
 
+from workbench.core.attachments import file_name
 from workbench.core.errors import WorkbenchError
 from workbench.core.settings import get_settings
-from workbench.services import tasks
+from workbench.services import tasks, uploads
 
 
 class Bridge:
@@ -35,6 +37,22 @@ class Bridge:
         except WorkbenchError as e:
             return {"ok": False, "error": e.message}
         subprocess.run(["open", str(f)], check=False)
+        return {"ok": True}
+
+    def save_attachment(self, name: str) -> dict:
+        """通过系统保存对话框复制工作台已经上传的附件。"""
+        if not self._window:
+            return {"ok": False, "error": "工作台窗口不可用"}
+        try:
+            source = uploads.resolve(name)
+            target = self._window.create_file_dialog(webview.FileDialog.SAVE,
+                                                     save_filename=file_name(source) or source.name)
+            if target:
+                shutil.copyfile(source, target[0])
+        except WorkbenchError as e:
+            return {"ok": False, "error": e.message}
+        except OSError:
+            return {"ok": False, "error": "保存附件失败"}
         return {"ok": True}
 
     def reveal(self, path: str) -> dict:

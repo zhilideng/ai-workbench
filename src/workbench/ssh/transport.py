@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import shlex
 import signal
 import subprocess
 from pathlib import Path
@@ -105,17 +106,18 @@ async def run(c: dict, remote_cmd: str, stdin: Optional[bytes] = None, timeout: 
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
-async def upload_images(c: dict, images: list[str]) -> tuple[list[str], str]:
-    """把本机图片传到服务器 ~/.workbench/uploads，返回 (服务器上的路径, 服务器上的目录)。"""
+async def upload_files(c: dict, paths: list[str]) -> tuple[list[str], str]:
+    """把本机附件传到服务器 ~/.workbench/uploads，返回 (服务器上的路径, 服务器上的目录)。"""
     out, home = [], ""
-    for i in images:
-        name = Path(i).name  # uuid.ext，无需转义
-        code, so, se = await run(c, f'mkdir -p {cmds.REMOTE_UPLOADS} && cat > {cmds.REMOTE_UPLOADS}/{name} && printf %s "$HOME"',
-                                 Path(i).read_bytes(), 180)
+    for path in paths:
+        name = Path(path).name
+        destination = f"{cmds.REMOTE_UPLOADS}/{name}"
+        code, so, se = await run(c, f'mkdir -p {cmds.REMOTE_UPLOADS} && cat > {shlex.quote(destination)} && printf %s "$HOME"',
+                                 Path(path).read_bytes(), 180)
         if code != 0:
-            raise RuntimeError(f"上传图片到服务器失败：{se.strip()}")
+            raise RuntimeError(f"上传附件到服务器失败：{se.strip()}")
         home = so.strip()
-        out.append(f"{home}/{cmds.REMOTE_UPLOADS}/{name}")
+        out.append(f"{home}/{destination}")
     return out, f"{home}/{cmds.REMOTE_UPLOADS}"
 
 

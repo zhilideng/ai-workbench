@@ -69,7 +69,7 @@ export default {
         }
         else if (e.subtype==='warning') arr.push({cls:'sys', text:'⚠ '+e.text,
           agentUnreported:e.text==='CLI 事件流已结束，子会话结果未回报'});
-        else if (e.subtype==='start' && e.prompt) arr.push({cls:'prompt', text:e.prompt, cwd:e.cwd, meta:this.runMeta(e), images:e.images||[]});
+        else if (e.subtype==='start' && e.prompt) arr.push({cls:'prompt', text:e.prompt, cwd:e.cwd, meta:this.runMeta(e), images:e.images||[], files:e.files||[]});
         else if (e.subtype==='stderr' && e.text.trim()) arr.push({cls:'err', text:e.text});
         else if (e.subtype==='error') arr.push({cls:'err', text:'工作台错误：'+e.text});
         return;

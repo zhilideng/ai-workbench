@@ -8,7 +8,7 @@ export default {
   }; },
   computed:{
     canSend(){ return !!(!this.submitting && this.curProject && (this.draft.ssh_id ? this.selSsh : this.executionSource)
-      && this.draft.prompt.trim() && this.draftImgs.every(a=>a.path)); },
+      && (this.draft.prompt.trim() || this.draftImgs.length) && this.draftImgs.every(a=>a.path)); },
     // 预热的设置：与发送时完全一致，后端才会用上预建的会话；远程 / worktree 任务不预热。
     // 两个引擎都预热：另一个引擎按「切换过去后」的设置（模型回到默认，思考 / 权限不支持就回到默认），切换后马上提问也不用等
     prewarmBody(){
@@ -45,13 +45,14 @@ export default {
       if (!this.canSend) return;
       const request=this.taskRequest;
       const d=this.draft;
-      const body={project:this.cur, prompt:d.prompt, permission_mode:d.permission_mode,
+      const text=d.prompt;
+      const body={project:this.cur, prompt:text.trim() ? text : '请查看附件。', permission_mode:d.permission_mode,
         model:d.model, effort:d.effort, use_worktree:d.use_worktree && !d.ssh_id, ssh_id:d.ssh_id>0?d.ssh_id:0,
         engine:d.engine, run_now:runNow, source_path:this.executionSource?.path || '', images:this.draftImgs.map(a=>a.path)};
       this.submitting=true;
       try{
         const task=await api('/api/tasks',{method:'POST',body});
-        if (d.prompt===body.prompt){
+        if (d.prompt===text){
           d.prompt='';
           for (let i=this.draftImgs.length-1;i>=0;i--){
             if (body.images.includes(this.draftImgs[i].path)) this.removeAtt(this.draftImgs,i);

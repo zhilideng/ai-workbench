@@ -52,7 +52,9 @@ def get_task(task_id: int) -> dict:
     if not t:
         raise NotFound("任务不存在")
     engine = get_engine(t.get("engine"))
-    t["image_urls"] = [uploads.url_of(i) for i in TaskRepo.images(t)]
+    attachments = uploads.describe(TaskRepo.images(t))
+    t["image_urls"] = attachments["images"]
+    t["file_attachments"] = attachments["files"]
     t["runs"] = RunRepo.summaries(task_id)
     t["resume_cmd"] = (f"cd {shlex.quote(t['workdir'])} && {engine.resume_command(t['session_id'])}"
                        if t["session_id"] and t["workdir"] else "")
@@ -249,11 +251,11 @@ async def send(runner: Runner, task_id: int, *, message: Optional[str] = None, m
     if edit_run_id is not None:
         if not (message or "").strip():
             raise BadRequest("内容不能为空")
-        if images is None:  # 未指定则沿用被编辑消息原来的图片
+        if images is None:  # 未指定则沿用被编辑消息原来的附件
             old = RunRepo.get(edit_run_id)
             imgs = TaskRepo.images(old) if old and old["task_id"] == task_id else []
         if await rewind(task_id, edit_run_id, message):
-            # 从头开始：新内容已写入任务描述，图片也改为任务首条消息的图片
+            # 从头开始：新内容和附件作为任务首条消息。
             TaskRepo.update(task_id, touch=False, images=json.dumps(imgs))
             return {"run_id": await runner.start(task_id, None)}
     return {"run_id": await runner.start(task_id, message, imgs)}

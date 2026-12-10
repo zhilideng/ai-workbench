@@ -160,7 +160,11 @@
   </aside>
 
   <!-- ============ 主区域 ============ -->
-  <main>
+  <main :class="{'conversation-main':sel}"
+    @dragenter="canDropReplyFiles && onFileOver($event,'reply')"
+    @dragover="canDropReplyFiles && onFileOver($event,'reply')"
+    @dragleave="onFileLeave($event,'reply')"
+    @drop="canDropReplyFiles && onFileDrop($event,replyDraft.images)">
     <!-- ---- 看板 / 列表 ---- -->
     <template v-if="!sel">
       <header class="topbar board-topbar">
@@ -343,7 +347,10 @@
         <span class="k" v-if="sel.resume_cmd">接管命令</span><span v-if="sel.resume_cmd" class="mono" style="font-size:12px;word-break:break-all">{{ sel.resume_cmd }}</span>
       </div>
 
-      <div class="chat" ref="logBox" @click="openPreview">
+    </template>
+
+    <div class="workspace-body" :class="{'conversation-body':sel}">
+      <div v-if="sel" class="chat" ref="logBox" @click="openPreview">
         <div class="thread">
           <div class="meta-row chips">
             <span class="chip"><ic :n="sel.engine==='codex'?'terminal':'spark'" :s="12"></ic>{{ engLabel(sel.engine) }}<template v-if="sel.model"> · {{ sel.model }}</template></span>
@@ -366,6 +373,9 @@
               </div>
               <div v-else class="user-wrap">
                 <div class="bubble-imgs" v-if="(sel.image_urls||[]).length"><img v-for="u in sel.image_urls" :key="u" :src="u" alt="附图"></div>
+                <div class="bubble-files" v-if="sel.file_attachments?.length">
+                  <button v-for="f in sel.file_attachments" :key="f.url" type="button" :title="f.name" @click="openAttachmentPreview(f)"><ic n="file" :s="15"></ic><span class="ell">{{ f.name }}</span></button>
+                </div>
                 <div class="bubble">{{ sel.description }}</div>
                 <div class="msg-acts">
                   <button type="button" class="mbtn" @click="copy(sel.description,'desc')" :title="copied==='desc'?'已复制':'复制'" aria-label="复制"><ic :n="copied==='desc'?'check':'copy'" :s="13"></ic></button>
@@ -385,6 +395,9 @@
                 </div>
                 <div v-else class="user-wrap">
                   <div class="bubble-imgs" v-if="(v.prompt.images||[]).length"><img v-for="u in v.prompt.images" :key="u" :src="u" alt="附图"></div>
+                  <div class="bubble-files" v-if="v.prompt.files?.length">
+                    <button v-for="f in v.prompt.files" :key="f.url" type="button" :title="f.name" @click="openAttachmentPreview(f)"><ic n="file" :s="15"></ic><span class="ell">{{ f.name }}</span></button>
+                  </div>
                   <div class="bubble">{{ v.prompt.text }}</div>
                   <div class="msg-acts">
                     <span class="meta" v-if="v.prompt.meta">{{ v.prompt.meta }}</span>
@@ -443,23 +456,19 @@
           </template>
         </div>
       </div>
-    </template>
-
     <!-- ---- 输入框 ---- -->
     <div class="composer-wrap" :class="{'board-dock':!sel}">
     <form class="composer draft-composer" v-if="!sel" @submit.prevent="submit(true)" :class="{dropping:fileOver==='draft'}"
-      @dragover="onFileOver($event,'draft')" @dragleave="fileOver=''" @drop="onFileDrop($event,draftImgs)">
+      @dragover="onFileOver($event,'draft')" @dragleave="onFileLeave($event,'draft')" @drop="onFileDrop($event,draftImgs)">
+      <attachment-strip :attachments="draftImgs" @preview="openAttachmentPreview"
+        @remove="removeAtt(draftImgs,$event)" @retry="uploadAtt($event)"></attachment-strip>
       <label class="draft-field"><span class="sr">任务描述</span><span class="draft-mark"><ic n="logo" :s="18"></ic></span>
         <textarea ref="promptInput" v-model="draft.prompt" rows="1" @input="grow" @focus="prewarmDraft" @paste="onPaste($event,draftImgs)" @keydown.enter="onEnter($event,()=>submit(true))"
           :disabled="!cur" :placeholder="!cur ? '先在左上角选择一个项目，再描述要做的事…' : draft.ssh_id>0 ? `让服务器 ${(selSsh||{}).name||''} 上的 ${engLabel(draft.engine)} 做点什么…` : `让 ${engLabel(draft.engine)} 在 ${cur} 里做点什么…`"></textarea></label>
-      <div class="atts" v-if="draftImgs.length">
-        <div class="att" v-for="(a,i) in draftImgs" :key="a.key" :class="{busy:!a.path}"><img :src="a.preview" :alt="a.name">
-          <button type="button" class="att-x" @click="removeAtt(draftImgs,i)" :aria-label="'移除图片 '+a.name"><ic n="x" :s="10" :w="2.6"></ic></button></div>
-      </div>
       <div class="cbar">
         <div class="cgrp">
-          <button type="button" class="ctl att-btn" @click="$refs.draftFile.click()" :disabled="!cur" title="添加图片（也可粘贴或拖入）" aria-label="添加图片"><ic n="paperclip" :s="15"></ic></button>
-          <input ref="draftFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden @change="addFiles(draftImgs,$event.target.files);$event.target.value=''">
+          <button type="button" class="ctl att-btn" @click="$refs.draftFile.click()" :disabled="!cur" title="添加附件（也可粘贴或拖入）" aria-label="添加附件"><ic n="paperclip" :s="15"></ic></button>
+          <input ref="draftFile" type="file" multiple hidden @change="addFiles(draftImgs,$event.target.files);$event.target.value=''">
           <label class="ctl" title="引擎"><ic :n="draft.engine==='codex'?'terminal':'spark'" :s="13"></ic><span class="sr">引擎</span>
             <select v-model="draft.engine">
               <option value="claude" :disabled="cfg.engines && !cfg.engines.claude">Claude Code</option>
@@ -487,32 +496,56 @@
       <span>由 {{ engLabel(sel.engine) }} 的主会话管理</span>
       <button v-if="sel.parent_task_id" type="button" class="btn sm" @click="openTask(sel.parent_task_id)">打开主会话</button>
     </div>
-    <form class="composer reply" v-else @submit.prevent="run" :class="{dropping:fileOver==='reply'}"
-      @dragover="onFileOver($event,'reply')" @dragleave="fileOver=''" @drop="onFileDrop($event,replyImgs)">
-      <label><span class="sr">回复</span>
-        <textarea ref="replyInput" v-model="followup" rows="1" @input="grow" @paste="onPaste($event,replyImgs)" :disabled="taskOpening || isActive(sel)" @keydown.enter="onEnter($event,run)"
-          :placeholder="(isActive(sel) ? engLabel(sel.engine)+' 正在执行…' : sel.session_id ? '回复 '+engLabel(sel.engine)+'…' : sel.runs.length ? '回复 '+engLabel(sel.engine)+'（新会话，会带上之前的对话）…' : '补充说明（可选），↵ 开始执行')"></textarea></label>
-      <div class="atts" v-if="replyImgs.length">
-        <div class="att" v-for="(a,i) in replyImgs" :key="a.key" :class="{busy:!a.path}"><img :src="a.preview" :alt="a.name">
-          <button type="button" class="att-x" @click="removeAtt(replyImgs,i)" :aria-label="'移除图片 '+a.name"><ic n="x" :s="10" :w="2.6"></ic></button></div>
-      </div>
+    <form class="composer reply" v-else :key="sel.id" @submit.prevent="run">
+      <attachment-strip :attachments="replyDraft.images" @preview="openAttachmentPreview"
+        @remove="removeReplyAtt" @retry="uploadAtt($event,replyDraft)"></attachment-strip>
+      <textarea ref="replyInput" v-model="replyText" rows="1" aria-label="回复" @input="grow" @paste="onPaste($event,replyDraft.images)" :disabled="taskOpening || isActive(sel)" @keydown.enter="onEnter($event,run)"
+        :placeholder="(isActive(sel) ? engLabel(sel.engine)+' 正在执行…' : sel.session_id ? '回复 '+engLabel(sel.engine)+'…' : sel.runs.length ? '回复 '+engLabel(sel.engine)+'（新会话，会带上之前的对话）…' : '输入你的要求…')"></textarea>
+      <div v-if="replyDraft.storageError" class="draft-save-error" role="status">草稿保存失败，请在退出前备份文字和附件。</div>
       <div class="cbar">
         <div class="cgrp">
-          <button type="button" class="ctl att-btn" @click="$refs.replyFile.click()" :disabled="isActive(sel)" title="添加图片（也可粘贴或拖入）" aria-label="添加图片"><ic n="paperclip" :s="15"></ic></button>
-          <input ref="replyFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden @change="addFiles(replyImgs,$event.target.files);$event.target.value=''">
+          <button type="button" class="ctl att-btn" @click="$refs.replyFile.click()" :disabled="isActive(sel)" title="添加附件（也可粘贴或拖入）" aria-label="添加附件"><ic n="paperclip" :s="15"></ic></button>
+          <input ref="replyFile" type="file" multiple hidden @change="addFiles(replyDraft.images,$event.target.files);$event.target.value=''">
           <label class="ctl" :title="modeOf(sel.engine, sel.permission_mode).d"><ic n="shield" :s="13"></ic><span class="sr">权限</span>
             <select v-model="sel.permission_mode" @change="patch({permission_mode:sel.permission_mode})"><option v-for="m in modesFor(sel.engine)" :value="m.v" :key="m.v">{{ m.s }}</option></select><ic class="chev" n="chevd" :s="11"></ic></label>
         </div>
         <div class="csend">
-          <span class="hint" v-if="!isActive(sel) && sel.runs.length && !followup.trim() && !replyImgs.length">空消息 = 重新执行</span>
+          <span class="hint" v-if="!isActive(sel) && sel.runs.length && !replyDraft.text.trim() && !replyDraft.images.length">空消息 = 重新执行</span>
           <model-picker :t="sel" :disabled="isActive(sel)" @change="patch($event)"></model-picker>
           <button v-if="isActive(sel)" type="button" class="send stop" @click="cancel" aria-label="停止" title="停止"><ic n="stop" :s="11"></ic></button>
-          <button v-else type="submit" class="send" :disabled="taskOpening" aria-label="发送" title="发送（↵）"><ic n="send" :s="17"></ic></button>
+          <button v-else type="submit" class="send" :disabled="taskOpening || replyDraft.sending" aria-label="发送" title="发送（↵）"><ic n="send" :s="17"></ic></button>
         </div>
       </div>
     </form>
     </div>
+    </div>
+    <div v-if="canDropReplyFiles && fileOver==='reply'" class="file-drop-overlay" role="status">
+      <span><ic n="paperclip" :s="16"></ic>松开即可添加</span>
+    </div>
   </main>
+
+  <section v-if="attachmentPanel" class="attachment-preview" aria-labelledby="attachment-preview-title attachment-preview-name" @keydown.esc.stop.prevent="closeAttachmentPreview">
+    <header class="attachment-preview-header">
+      <h2 id="attachment-preview-title" class="preview-label"><ic n="file" :s="16"></ic>文件预览</h2>
+      <span id="attachment-preview-name" class="preview-name ell" :title="attachmentPanel.name">{{ attachmentPanel.name }}</span>
+      <a v-if="attachmentPanel.attachment.url" class="ibtn" :href="attachmentPanel.attachment.url" :download="attachmentPanel.name"
+        @click="downloadAttachment($event,attachmentPanel.attachment)" title="保存附件" aria-label="保存附件"><ic n="download" :s="16"></ic></a>
+      <button type="button" class="ibtn" @click="closeAttachmentPreview" title="关闭附件预览（Esc）" aria-label="关闭附件预览"><ic n="x" :s="17"></ic></button>
+    </header>
+    <div class="attachment-preview-body" :key="attachmentPanel.pdfUrl || attachmentPanel.attachment.key || attachmentPanel.name">
+      <p v-if="attachmentPanel.loading" class="attachment-preview-status" role="status">正在加载预览…</p>
+      <p v-else-if="attachmentPanel.message" class="attachment-preview-status" role="status">{{ attachmentPanel.message }}</p>
+      <div v-else-if="attachmentPanel.pages.length" class="attachment-pdf" role="group" aria-label="PDF 页面">
+        <button v-for="(page,index) in attachmentPanel.pages" :key="page.src" type="button" class="attachment-pdf-page"
+          :style="{aspectRatio:page.ratio}" :aria-label="'放大第 '+(index+1)+' 页'" @click="previewImage(page.src,attachmentPanel.name+' · 第 '+(index+1)+' 页',{kind:'pdf'})">
+          <img loading="lazy" decoding="async" :src="page.src" :alt="'第 '+(index+1)+' 页'">
+        </button>
+      </div>
+      <p v-else-if="attachmentPanel.kind==='pdf'" class="attachment-preview-status" role="status">PDF 上传完成后可预览</p>
+      <pre v-else-if="attachmentPanel.kind==='text'" :key="attachmentPanel.name" class="attachment-preview-text">{{ attachmentPanel.text }}</pre>
+    </div>
+    <p v-if="attachmentPanel.kind==='text' && attachmentPanel.truncated" class="attachment-preview-limit">显示文件开头的 256 KB</p>
+  </section>
 
   <dialog v-if="sourceEditor" ref="sourceDialog" class="source-dialog"
     :class="{'source-ssh':ssh.fromFolder,'source-picker':folderPicker && !ssh.fromFolder,'source-manager':!folderPicker && sourceEditor.manage}"
@@ -759,9 +792,12 @@
   </div>
   </teleport>
 
-  <div class="pv" v-if="pv" role="dialog" aria-modal="true" :aria-label="'预览 '+pv.name">
-    <div class="pv-bar">
-      <span class="pv-name" :title="pv.name">{{ pv.name }}</span>
+  <div class="pv" v-if="pv" role="dialog" aria-modal="true" aria-labelledby="pv-title pv-name" @keydown.esc.stop.prevent="pv=null">
+    <header class="pv-bar">
+      <div class="pv-identity">
+        <h2 id="pv-title" class="preview-label"><ic :n="pv.kind==='pdf' ? 'file' : 'image'" :s="16"></ic>{{ pv.kind==='pdf' ? '文件预览' : '图片预览' }}</h2>
+        <span id="pv-name" class="preview-name pv-name ell" :title="pv.name">{{ pv.name }}</span>
+      </div>
       <div class="pv-zoom" role="group" aria-label="缩放">
         <button class="pv-btn icon" @click="pvZoom(1/1.25)" title="缩小 (-)" aria-label="缩小"><ic n="minus" :s="15"></ic></button>
         <button class="pv-btn pct" @click="pvReset" title="适应窗口 (0)">{{ pvPct }}%</button>
@@ -770,8 +806,8 @@
       <button class="pv-btn" @click="pvActual" title="原始大小 (1)"><ic n="expand" :s="15"></ic>1:1</button>
       <a class="pv-btn" :href="pv.src" target="_blank" rel="noopener" title="新标签页打开"><ic n="external" :s="15"></ic>新标签打开</a>
       <a class="pv-btn" :href="pv.src" :download="pv.name" title="下载"><ic n="download" :s="15"></ic>下载</a>
-      <button class="pv-btn icon" @click="pv=null" aria-label="关闭预览 (Esc)" title="关闭 (Esc)"><ic n="x" :s="16"></ic></button>
-    </div>
+      <button ref="pvClose" class="pv-btn icon" @click="pv=null" aria-label="关闭预览 (Esc)" title="关闭 (Esc)"><ic n="x" :s="16"></ic></button>
+    </header>
     <div class="pv-stage" ref="pvStage" @wheel.prevent="pvWheel" @mousedown="pvDown">
       <img ref="pvImg" :src="pv.src" :alt="pv.alt" draggable="false" @load="pvLoaded"
         :class="{zoomed:pv.s>1, dragging:pv.drag}" :style="{transform:`translate(${pv.x}px,${pv.y}px) scale(${pv.s})`}">

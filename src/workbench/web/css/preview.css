@@ -1,18 +1,44 @@
-/* 图片预览 */
+/* 文件及图片预览 */
+.preview-label{display:inline-flex;align-items:center;flex:none;gap:6px;margin:0;font-size:13px;font-weight:600;white-space:nowrap}
+.preview-name{flex:1;font-size:13px}
+@media (min-width:861px){
+  .app:has(> .attachment-preview){grid-template-columns:clamp(224px,18vw,300px) minmax(0,1fr) clamp(300px,36vw,630px)}
+}
+.attachment-preview{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--panel);border-left:1px solid var(--line)}
+.attachment-preview-header{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);color:var(--text-3)}
+.attachment-preview-header .preview-name{color:var(--text);font-weight:600}
+.attachment-preview-header a{text-decoration:none}
+.attachment-preview-body{flex:1;min-height:0;overflow:auto;background:var(--sunk)}
+.attachment-pdf{display:grid;gap:12px;padding:12px}
+.attachment-pdf-page{position:relative;width:100%;padding:0;border:0;border-radius:4px;background:#fff;cursor:zoom-in;overflow:hidden}
+.attachment-pdf-page img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;color:#333}
+.attachment-preview-status{margin:24px 14px;text-align:center;color:var(--muted)}
+.attachment-preview-text{margin:0;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.65 var(--mono);color:var(--text);tab-size:4}
+.attachment-preview-limit{margin:0;padding:7px 14px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+@media (max-width:860px){
+  .attachment-preview{position:fixed;inset:0 0 0 auto;width:min(480px,91vw);z-index:65;box-shadow:var(--sh-pop)}
+}
+
 /* ---------- 图片预览 ---------- */
-.pv{position:fixed;inset:0;z-index:100;background:rgba(10,12,15,.84);backdrop-filter:blur(4px);display:flex;flex-direction:column;animation:pvIn .15s ease}
+.pv{position:fixed;inset:0;z-index:100;background:rgba(255,255,255,.76);backdrop-filter:blur(1px);color:#252439;display:flex;flex-direction:column;animation:pvIn .15s ease}
 @keyframes pvIn{from{opacity:0}to{opacity:1}}
-.pv-bar{display:flex;align-items:center;gap:8px;padding:12px 16px;color:#fff}
-.pv-name{flex:1;min-width:0;font-family:var(--mono);font-size:13px;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pv-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#fff;font-size:13px;text-decoration:none;cursor:pointer}
-.pv-btn:hover{background:rgba(255,255,255,.18);color:#fff}
+.pv-bar{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.pv-identity{display:flex;align-items:center;flex:1;gap:10px;min-width:0}
+.pv-name{font-family:var(--mono)}
+.pv-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(43,44,66,.16);background:rgba(255,255,255,.84);color:inherit;font-size:13px;text-decoration:none;cursor:pointer}
+.pv-btn:hover{background:#fff;border-color:rgba(43,44,66,.27);color:inherit}
 .pv-btn.icon{padding:0;width:32px;justify-content:center}
 .pv-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px 24px 8px;overflow:hidden;cursor:default}
-.pv-stage img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:10px;padding:12px;box-shadow:0 20px 60px rgba(0,0,0,.4);
+.pv-stage img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:10px;padding:12px;box-shadow:0 20px 50px rgba(32,26,59,.18);
   cursor:zoom-in;transform-origin:center;transition:transform .12s ease-out;user-select:none;will-change:transform}
 .pv-stage img.zoomed{cursor:grab}
 .pv-stage img.dragging{cursor:grabbing;transition:none}
 .pv-zoom{display:flex;gap:2px}
 .pv-btn.pct{min-width:64px;justify-content:center;font-family:var(--mono);font-variant-numeric:tabular-nums;padding:0 8px}
-.pv-tip{text-align:center;color:rgba(255,255,255,.55);font-size:12px;padding:0 16px 12px}
-@media (max-width:640px){.pv-tip{display:none}.pv-btn:not(.icon):not(.pct){font-size:0;padding:0;width:32px;justify-content:center;gap:0}}
+.pv-tip{text-align:center;color:#545169;font-size:12px;padding:0 16px 12px}
+@media (max-width:640px){
+  .pv-bar{flex-wrap:wrap;justify-content:flex-end;gap:6px;padding-inline:12px}
+  .pv-identity{flex-basis:100%}
+  .pv-tip{display:none}
+  .pv-btn:not(.icon):not(.pct){font-size:0;padding:0;width:32px;justify-content:center;gap:0}
+}

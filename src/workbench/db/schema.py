@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     progress INTEGER,
     progress_label TEXT NOT NULL DEFAULT '',
     fork_at TEXT DEFAULT '',          -- claude：下次继续时先回退到这条消息（--resume-session-at）
-    images TEXT DEFAULT '[]',         -- 首条消息附带的图片（uploads 下的绝对路径，JSON）
+    images TEXT DEFAULT '[]',         -- 首条消息的附件（uploads 下的绝对路径，JSON）
     total_cost REAL DEFAULT 0,
     created_at REAL,
     updated_at REAL
