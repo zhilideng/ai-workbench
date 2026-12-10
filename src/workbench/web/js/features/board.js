@@ -1,8 +1,10 @@
 // 看板 / 列表视图：分列、分页、拖拽改状态
 
+const RECENT_DONE = 3;
+
 export default {
   data(){ return {
-      view: localStorage.getItem('wb.view')||'board', colLimits:{}, PAGE:20, dragId:null, dropCol:'',
+      view: localStorage.getItem('wb.view')||'board', colLimits:{}, PAGE:20, dragId:null, dropCol:'', doneHistoryOpen:false,
       columns:[
         {key:'todo',label:'待办',s:['todo'],icon:'todo',emptyIcon:'checklist',empty:'暂无待办',emptyHint:'在下方写好任务，点「存为待办」'},
         {key:'running',label:'执行中',s:['queued','running'],icon:'play',emptyIcon:'terminal',empty:'没有正在运行的任务',emptyHint:'把待办拖到这里即开始执行'},
@@ -19,6 +21,10 @@ export default {
       }
       return this.tasks.filter(t=>matching.has(t.id) && (!this.cur || t.project===this.cur));
     },
+    columnTasks(){
+      return Object.fromEntries(this.columns.map(c=>[c.key,this.colTasks(c)]));
+    },
+    doneHistory(){ return this.columnTasks.done.slice(RECENT_DONE); },
     listTasks(){
       const matching=new Set(this.filteredTasks.map(t=>t.id));
       return this.tasks.filter(t=>!this.isChildTask(t) && (!this.cur || t.project===this.cur)
@@ -28,12 +34,14 @@ export default {
     dragTask(){ return this.dragId ? this.tasks.find(x=>x.id===this.dragId) || null : null; },
   },
   watch:{
-    tq(){ this.colLimits={}; },
+    tq(v){ this.colLimits={}; this.doneHistoryOpen=!!v; },
+    cur(){ this.doneHistoryOpen=!!this.tq; },
     view(v){ localStorage.setItem('wb.view', v); },
   },
   methods:{
     colTasks(c){
       const tasks=this.boardTasks.filter(t=>c.s.includes(this.displayTaskStatus(t)));
+      if (c.key==='done') return tasks.sort((a,b)=>b.updated_at-a.updated_at || b.id-a.id);
       const byId=new Map(tasks.map(t=>[t.id,t]));
       const ordered=new Map();
       for (const t of tasks){
@@ -45,7 +53,7 @@ export default {
     },
     // 每列默认只渲染前 PAGE 条，避免数据多时卡顿
     colLimit(c){ return this.colLimits[c.key] || this.PAGE; },
-    colVisible(c){ return this.colTasks(c).slice(0, this.colLimit(c)); },
+    colVisible(c){ return this.columnTasks[c.key].slice(0, c.key==='done' ? RECENT_DONE : this.colLimit(c)); },
     showMore(c){ this.colLimits[c.key] = this.colLimit(c) + this.PAGE; },
     collapse(c){ delete this.colLimits[c.key]; },
     // ---- 看板拖拽：拖到某列即改为该列状态；拖到「执行中」= 开始执行

@@ -29,7 +29,7 @@
   <aside aria-label="任务" :class="{open:sideOpen}">
     <div class="side-brand">
       <div class="logo"><ic n="logo" :s="23"></ic></div>
-      <div class="brand-t">AI 工作台<small>多对话 · 多任务 · 协作</small></div>
+      <div class="brand-t">AI 工作台</div>
     </div>
     <div class="side-top">
       <button type="button" class="workspace-nav" :aria-current="!sel ? 'page' : null"
@@ -66,42 +66,39 @@
     <label class="side-search"><ic n="search" :s="16"></ic>
       <input type="search" v-model="tq" aria-label="搜索任务" placeholder="搜索任务"></label>
 
-    <nav class="threads" aria-label="任务列表">
-      <div v-for="g in sideGroups" :key="g.key" class="tgrp" :data-group="g.key" :class="{closed:sideClosed[g.key]}">
-        <button type="button" class="tgrp-h" @click="toggleGroup(g.key)" :aria-expanded="!sideClosed[g.key]">{{ g.label }}<span class="n">{{ g.items.length }}</span><ic class="chev" n="chevd" :s="12"></ic></button>
-        <template v-if="!sideClosed[g.key]">
-          <template v-for="t in g.items.slice(0, g.limit)" :key="t.id">
-          <button type="button" class="titem" :class="{on:sel && sel.id===t.id}" @click="openTask(t.id)">
-            <sg :s="t.status" :label="statusLabel[t.status]"></sg>
-            <span class="ti-main">
-              <span class="ti-row"><span class="ti-title">{{ t.title }}</span><span class="ti-time">{{ agoShort(t.updated_at) }}</span></span>
-              <span class="ti-sub">
-                <span v-if="!cur"><span class="ini">{{ t.project.charAt(0) }}</span><span class="ell">{{ t.project }}</span></span>
-                <span v-else><ic :n="t.engine==='codex'?'terminal':'spark'" :s="11"></ic>{{ engLabel(t.engine) }}</span>
-                <span v-if="t.ssh_id"><ic n="server" :s="11"></ic><span class="ell">{{ t.ssh_name }}</span></span>
-                <span v-else-if="t.branch"><ic n="branch" :s="11"></ic><span class="ell mono">{{ t.branch }}</span></span>
-                <span v-else class="ti-id">#{{ t.id }}</span>
-              </span>
-            </span>
-          </button>
-          <div v-if="t.overall" class="agent-overall" :title="t.status==='done' ? '主任务已验收，子任务一并完成' : '按 CLI 已报告的子会话计算'">
-            <div class="agent-overall-label" aria-hidden="true">
-              <span>整体进度 {{ t.overall.completed }}/{{ t.overall.total }}</span><b>{{ t.overall.percent }}%</b>
+    <nav class="threads" aria-label="会话列表">
+      <div v-for="g in sideGroups" :key="g.key" class="tgrp" :data-group="g.key">
+        <button type="button" class="tgrp-h" @click="toggleGroup(g.key)" :aria-expanded="!g.closed"><ic class="chev" n="chevr" :s="12"></ic>{{ g.label }}<span class="n">{{ g.items.length }}</span></button>
+        <template v-if="!g.closed">
+          <div v-for="t in g.items.slice(0, g.limit)" :key="t.id" class="thread-item">
+            <div class="thread-row">
+              <button type="button" class="titem" :aria-current="sel?.id===t.id ? 'true' : null"
+                :title="t.title+' · '+fmtTime(t.updated_at)" @click="openTask(t.id)">
+                <sg :s="t.status" :label="statusLabel[t.status]"></sg>
+                <span class="ti-main">
+                  <span class="ti-title ell">{{ t.title }}</span>
+                  <span v-if="!cur" class="ti-project ell">{{ t.project }}</span>
+                </span>
+                <span v-if="!t.children.length" class="ti-time">{{ agoShort(t.updated_at) }}</span>
+              </button>
+              <button v-if="t.children.length" type="button" class="thread-toggle" :aria-expanded="t.childrenOpen"
+                :aria-controls="'thread-children-'+t.id" :aria-label="t.title+'的子会话，已完成 '+t.completed+' / '+t.total"
+                title="子会话 · 已完成 / 总数" @click="sideChildrenOpen[t.id]=!t.childrenOpen">
+                {{ t.completed }}/{{ t.total }}<ic class="chev" n="chevr" :s="12"></ic>
+              </button>
             </div>
-            <div class="agent-overall-track" role="progressbar" :aria-label="t.status==='done' ? '整体验收进度' : '整体执行进度'"
-              :aria-valuenow="t.overall.percent" :aria-valuetext="'已完成 '+t.overall.completed+' / '+t.overall.total+' 个子会话'">
-              <i :style="{width:t.overall.percent+'%'}"></i>
-            </div>
+            <ul v-if="t.children.length" v-show="t.childrenOpen" :id="'thread-children-'+t.id" class="thread-children" aria-label="子会话">
+              <template v-if="t.childrenOpen">
+                <li v-for="child in t.children" :key="child.id">
+                  <button type="button" class="titem" :aria-current="sel?.id===child.id ? 'true' : null"
+                    :title="child.title + (completedChildIds.has(child.id) && !['review','done'].includes(child.status) ? ' · 原状态 '+statusLabel[child.status] : '')" @click="openTask(child.id)">
+                    <sg :s="displayTaskStatus(child)"></sg><span class="ti-title ell">{{ child.title }}</span>
+                    <span class="ti-state">{{ statusLabel[displayTaskStatus(child)] }}</span>
+                  </button>
+                </li>
+              </template>
+            </ul>
           </div>
-          <div v-if="t.children.length" class="agent-children" aria-label="子会话">
-            <button v-for="child in t.children" :key="child.id" type="button" class="titem"
-              :class="{on:sel?.id===child.id}" :title="child.title" @click="openTask(child.id)">
-              <sg :s="displayTaskStatus(child)" :label="statusLabel[displayTaskStatus(child)]"></sg>
-              <span class="ti-main"><span class="ti-title">{{ child.title }}</span>
-                <span class="ti-sub">{{ statusLabel[displayTaskStatus(child)] }}<template v-if="completedChildIds.has(child.id) && !['review','done'].includes(child.status)"> · 原状态 {{ statusLabel[child.status] }}</template></span></span>
-            </button>
-          </div>
-          </template>
           <button v-if="g.items.length > g.limit" type="button" class="side-more" @click="sideLimit[g.key]=(sideLimit[g.key]||g.limit)+30">显示更多（{{ g.items.length - g.limit }}）</button>
         </template>
       </div>
@@ -217,7 +214,7 @@
           <section class="col" v-for="c in columns" :key="c.key" :aria-label="c.label" :data-status="c.key" :class="{drop:dropCol===c.key, can:dragTask && dropCol!==c.key && !!dropTarget(dragTask,c)}"
             @dragover="onDragOver($event,c)" @dragleave="onDragLeave($event,c)" @drop.prevent="onDrop(c)">
             <div class="col-h">
-              <span class="col-icon"><ic :n="c.icon" :s="15"></ic></span><h2>{{ c.label }}</h2><span class="n">{{ colTasks(c).length }}</span>
+              <span class="col-icon"><ic :n="c.icon" :s="15"></ic></span><h2>{{ c.label }}</h2><span class="n">{{ columnTasks[c.key].length }}</span>
               <button v-if="c.key==='todo'" class="add" aria-label="新建任务" title="新建任务（⌘N）" @click="newTask"><ic n="plus" :s="13"></ic></button>
             </div>
             <div class="col-body">
@@ -257,12 +254,32 @@
                 <button v-else-if="(t.status==='failed'||t.status==='cancelled') && !isChildTask(t)" class="btn sm to-run" @click.stop="quickRun(t)" title="重新执行"><ic n="retry" :s="12"></ic>重试</button>
               </div>
             </article>
-            <div v-if="!colTasks(c).length" class="empty">
+            <div v-if="!columnTasks[c.key].length" class="empty">
               <div class="empty-art" aria-hidden="true"><div class="empty-symbol"><ic :n="c.emptyIcon || c.icon" :s="32"></ic></div></div>
               <b>{{ c.empty }}</b><p v-if="c.emptyHint">{{ c.emptyHint }}</p>
             </div>
-            <button v-if="colTasks(c).length > colLimit(c)" class="more" @click="showMore(c)">
-              <ic n="chevd" :s="12"></ic>显示更多（还有 {{ colTasks(c).length - colLimit(c) }} 条）</button>
+            <template v-if="c.key==='done'">
+              <div v-if="doneHistory.length" class="done-history">
+                <button type="button" class="history-toggle" :aria-expanded="doneHistoryOpen" aria-controls="done-history-list" @click="doneHistoryOpen=!doneHistoryOpen">
+                  <ic n="clock" :s="15"></ic><span>完成历史</span><span class="history-count">{{ doneHistory.length }}</span><ic class="chev" n="chevr" :s="13"></ic>
+                </button>
+                <ul id="done-history-list" v-show="doneHistoryOpen" class="history-list" aria-label="更早的已完成任务">
+                  <template v-if="doneHistoryOpen">
+                    <li v-for="t in doneHistory.slice(0, colLimit(c))" :key="t.id">
+                      <button type="button" class="history-task" :class="{dragging:dragId===t.id}" :title="t.title+' · #'+t.id+' · '+fmtTime(t.updated_at)"
+                        :draggable="canDragTask(t)" @dragstart="onDragStart($event,t)" @dragend="dragId=null;dropCol=''" @click="openTask(t.id)">
+                        <span class="history-title ell">{{ t.title }}</span>
+                        <span class="history-meta"><span v-if="!cur" class="ell">{{ t.project }}</span><span v-if="isChildTask(t)">子会话</span><span class="history-time">{{ agoShort(t.updated_at) }}</span></span>
+                      </button>
+                    </li>
+                  </template>
+                </ul>
+                <button v-if="doneHistoryOpen && doneHistory.length > colLimit(c)" type="button" class="more" @click="showMore(c)">
+                  <ic n="chevd" :s="12"></ic>显示更多（{{ doneHistory.length - colLimit(c) }}）</button>
+              </div>
+            </template>
+            <button v-else-if="columnTasks[c.key].length > colLimit(c)" class="more" @click="showMore(c)">
+              <ic n="chevd" :s="12"></ic>显示更多（还有 {{ columnTasks[c.key].length - colLimit(c) }} 条）</button>
             <button v-else-if="colLimit(c) > PAGE" class="more" @click="collapse(c)">收起</button>
             </div>
           </section>

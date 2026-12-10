@@ -2,7 +2,7 @@
 
 export default {
   data(){ return {
-      sideOpen:false, pswOpen:false, sideLimit:{},
+      sideOpen:false, pswOpen:false, sideLimit:{}, sideChildrenOpen:{}, sideSearchClosed:{},
       sideClosed:(()=>{ try{ return JSON.parse(localStorage.getItem('wb.sideClosed')||'{}'); }catch(e){ return {}; } })(),
   }; },
   computed:{
@@ -25,19 +25,25 @@ export default {
           : t.status==='todo' || t.status==='review' ? t.status : 'recent';
         const total=children.length;
         const completed=children.filter(child=>['review','done'].includes(this.displayTaskStatus(child))).length;
-        const overall=total ? {completed, total, percent:Math.round(100*completed/total)} : null;
-        categories[key].items.push({...t, children:matching, overall});
+        const childrenOpen=this.sideChildrenOpen[t.id] ?? matching.some(child=>
+          child.id===this.sel?.id || (this.tq && visible.has(child.id)));
+        categories[key].items.push({...t, children:matching, completed, total, childrenOpen});
       }
       return Object.entries(categories).filter(([,category])=>category.items.length).map(([key,category])=>({
         key,...category,
         items:category.items.sort((a,b)=>b.updated_at-a.updated_at),
+        closed:!!(this.tq ? this.sideSearchClosed[key] : this.sideClosed[key]),
         limit:this.sideLimit[key]||(key==='recent'?20:50),
       }));
     },
   },
+  watch:{
+    tq(){ this.sideSearchClosed={}; this.sideChildrenOpen={}; },
+  },
   methods:{
-    toggleGroup(k, closed=!this.sideClosed[k]){
-      if (closed) this.sideClosed[k]=true;
+    toggleGroup(k){
+      if (this.tq){ this.sideSearchClosed[k]=!this.sideSearchClosed[k]; return; }
+      if (!this.sideClosed[k]) this.sideClosed[k]=true;
       else delete this.sideClosed[k];
       try{ localStorage.setItem('wb.sideClosed', JSON.stringify(this.sideClosed)); }catch(e){}
     },
