@@ -1,11 +1,13 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse, Response
 
 from workbench.api.deps import get_runner
-from workbench.api.schemas import ApprovalIn, PrewarmIn, RunIn, TaskIn, TaskPatch
-from workbench.services import tasks
+from workbench.api.schemas import ApprovalIn, PrewarmIn, ReviewFeedbackIn, ReviewTargetIn, RunIn, TaskIn, TaskPatch
+from workbench.core.attachments import image_type
+from workbench.core.errors import NotFound
+from workbench.services import attachment_preview, review, tasks
 from workbench.services.runner import Runner
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -72,3 +74,43 @@ async def cancel_task(task_id: int, runner: Runner = Depends(get_runner)):
 @router.get("/{task_id}/file")
 def task_file(task_id: int, path: str):
     return FileResponse(tasks.resolve_file(task_id, path), headers=FILE_HEADERS)
+
+
+@router.get("/{task_id}/review")
+def get_review(task_id: int):
+    return review.get_review(task_id)
+
+
+@router.get("/{task_id}/review/images/{run_id}/{image_id}")
+def review_image(task_id: int, run_id: int, image_id: int):
+    output = review.get_recorded_image(task_id, run_id, image_id)
+    if output.path and output.path.is_file():
+        return FileResponse(output.path, media_type=image_type(output.path), headers=FILE_HEADERS)
+    if inline := output.inline_bytes():
+        data, media = inline
+        return Response(data, media_type=media, headers=FILE_HEADERS)
+    raise NotFound("这张成果图片已无法读取")
+
+
+@router.get("/{task_id}/review/pdf")
+def review_pdf(task_id: int, path: str):
+    return {"page_sizes": attachment_preview.pdf_page_sizes(tasks.resolve_file(task_id, path))}
+
+
+@router.get("/{task_id}/review/pdf/{page}")
+def review_pdf_page(task_id: int, page: int, path: str, size: int = Query(1600, ge=128, le=1600)):
+    png = attachment_preview.render_pdf_page(tasks.resolve_file(task_id, path), page, size)
+    return Response(png, media_type="image/png", headers=FILE_HEADERS)
+
+
+@router.put("/{task_id}/review/target")
+def set_review_target(task_id: int, body: ReviewTargetIn):
+    return review.set_target(task_id, body.run_id, body.target)
+
+
+@router.post("/{task_id}/review/feedback")
+async def review_feedback(task_id: int, body: ReviewFeedbackIn, runner: Runner = Depends(get_runner)):
+    comments = [item.model_dump() for item in body.comments] or [body.model_dump(exclude={"run_id", "comments", "images"})]
+    message, images = review.feedback_message(task_id, body.run_id, comments, body.images)
+    # 标注图已按本次意见编号，交接历史时不能在前面插入任务原始附件。
+    return await tasks.send(runner, task_id, message=message, images=images, include_initial_attachments=not images)

@@ -40,6 +40,20 @@
 .ai-text th{background:var(--sunk);font-weight:600}
 .ai-text blockquote{margin:8px 0;padding:2px 0 2px 12px;border-left:3px solid var(--line-strong);color:var(--text-3)}
 .ai-text hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.chat-outputs{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin:6px 0 10px;min-width:0}
+.chat-output-image{display:block;width:min(100%,430px);height:clamp(155px,28vw,288px);padding:0;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--panel);cursor:zoom-in}
+.chat-output-image img{display:block;width:100%;height:100%;object-fit:contain}
+.chat-output-image img.unavailable{padding:12px;color:var(--muted)}
+.chat-output-file{display:inline-flex;align-items:center;gap:9px;width:min(100%,290px);min-height:48px;padding:6px 10px 6px 6px;border:1px solid var(--line);border-radius:9px;background:var(--panel);text-align:left;color:var(--text)}
+.chat-output-file:hover,.chat-output-image:hover{border-color:var(--run-track)}
+.chat-output-icon{position:relative;display:grid;place-items:center;width:34px;height:34px;flex:none;overflow:hidden;border-radius:6px;background:var(--bubble);color:var(--run-ink)}
+.chat-output-icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff}
+.chat-output-label{display:grid;min-width:0;flex:1;gap:1px}
+.chat-output-label b{font-size:12px;font-weight:650}
+.chat-output-label small,.chat-output-open{font-size:11px;color:var(--muted)}
+.chat-result-actions{display:flex;align-items:center;margin:12px 0 4px}
+.btn.chat-edit-result{gap:6px;border-color:var(--run-track);background:var(--run-soft);color:var(--run-ink);font-weight:650}
+.btn.chat-edit-result:hover{border-color:var(--run);background:var(--run-track)}
 /* 一轮执行中的过程（工具调用、中间输出）折叠成一行 */
 .work{margin:4px 0 6px}
 .work-h{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px 0 7px;margin-left:-7px;border:0;border-radius:7px;background:transparent;color:var(--muted);font-size:12.5px}

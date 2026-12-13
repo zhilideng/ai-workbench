@@ -1,11 +1,11 @@
 // 运行日志：增量拉取事件，把 Claude / Codex 的事件流转成对话视图
 import {api, apiq} from '../core/api.js';
 import {toolDetail, toolSummary} from '../core/tools.js';
-import {relPath} from '../core/paths.js';
+import {artifactFileUrl, findArtifactLink, localFilePath, relPath} from '../core/paths.js';
 
 export default {
   data(){ return {
-      logs:{}, offsets:{}, workState:{},
+      logs:{}, offsets:{}, workState:{}, runArtifacts:{},
       runLabel:{running:'执行中',success:'成功',error:'出错',cancelled:'已停止',interrupted:'已中断',unreported:'结果未确认'},
   }; },
   methods:{
@@ -20,11 +20,12 @@ export default {
         for (const r of task.runs){
           if (this.offsets[r.id]==='done') continue;   // 已读完的运行不会再有输出（sel 里的状态可能还没刷新，不能据此重读）
           const off = typeof this.offsets[r.id]==='number' ? this.offsets[r.id] : 0;
-          const res = await apiq(`/api/runs/${r.id}/events?offset=${off}`);
+          const res = await apiq(`/api/runs/${r.id}/events?offset=${off}&artifacts=1`);
           if (request!==this.taskRequest) break;
           const arr = this.logs[r.id] || [];
           res.events.forEach(e=>this.ingest(arr,e));
           this.logs[r.id]=arr;
+          if (res.outputs) this.runArtifacts[r.id]=res.outputs;
           if (res.status!=='running'){ arr.forEach(x=>{ if (x.live) x.live=false; }); ended = ended || r.status==='running'; }
           this.offsets[r.id] = ['running','unreported'].includes(res.status) ? res.offset : 'done';
         }
@@ -199,15 +200,44 @@ export default {
       if (/web|fetch/.test(n)) return 'globe';
       if (/todo/.test(n)) return 'list';
       return 'tool'; },
-    md(t){
-      const html = DOMPurify.sanitize(marked.parse(t||''));
+    visibleRunArtifacts(runId, replies){
+      const artifacts=this.runArtifacts[runId]?.artifacts || [];
+      if (!artifacts.some(item=>item.kind==='image')) return artifacts;
+      const embedded=new Set();
+      for (const {text} of replies){
+        if (!text?.includes('![')) continue;
+        marked.walkTokens(marked.lexer(text), token=>{
+          if (token.type!=='image') return;
+          const item=findArtifactLink(this.sel,artifacts,token.href);
+          if (item?.kind==='image') embedded.add(item.target);
+        });
+      }
+      return artifacts.filter(item=>!embedded.has(item.target));
+    },
+    md(t,runId){
+      // 将 CLI 的本地文件链接还原为普通路径，再交给现有的 HTML 清理和访问校验。
+      const html = DOMPurify.sanitize(marked.parse(t||'').replace(/(\b(?:href|src)=["'])(?:file:\/\/|sandbox:)(?=\/)/gi,'$1'));
       if (!this.sel || !/(src|href)=/.test(html)) return html;
-      // AI 回复里的本地路径（/Users/…、file://…、相对路径）改走 /api/tasks/:id/file，否则浏览器加载不到
       const tpl=document.createElement('template'); tpl.innerHTML=html;
-      const local=u=>u && !/^(https?:|mailto:|data:|blob:|#|\/api\/|\/\/)/i.test(u);
-      const fileUrl=u=>`/api/tasks/${this.sel.id}/file?path=${encodeURIComponent(decodeURI(u.replace(/[?#].*$/,'')))}`;
-      tpl.content.querySelectorAll('img[src]').forEach(el=>{ const u=el.getAttribute('src'); if (local(u)) el.setAttribute('src', fileUrl(u)); el.setAttribute("title","点击预览"); });
-      tpl.content.querySelectorAll('a[href]').forEach(el=>{ const u=el.getAttribute('href'); if (local(u)){ el.setAttribute('href', fileUrl(u)); el.setAttribute('data-wb-file', decodeURI(u.replace(/[?#].*$/,''))); el.setAttribute('target','_blank'); el.setAttribute('rel','noopener'); } });
+      const artifacts=this.runArtifacts[runId]?.artifacts || [];
+      const fileUrl=item=>artifactFileUrl(this.sel.id,item);
+      tpl.content.querySelectorAll('img[src]').forEach(el=>{
+        const href=el.getAttribute('src'), item=findArtifactLink(this.sel,artifacts,href), path=localFilePath(href);
+        if (item?.kind==='image' || path) el.setAttribute('src',fileUrl(item?.kind==='image' ? item : {target:path}));
+        el.setAttribute('title','点击预览');
+      });
+      tpl.content.querySelectorAll('a[href]').forEach(el=>{
+        const href=el.getAttribute('href'), item=findArtifactLink(this.sel,artifacts,href), path=localFilePath(href);
+        if (item){
+          el.setAttribute('data-wb-artifact',item.target);
+          if (item.kind!=='web') el.setAttribute('href',fileUrl(item));
+        }else if (path){
+          el.setAttribute('href',fileUrl({target:path}));
+          el.setAttribute('data-wb-file',path);
+          el.setAttribute('target','_blank');
+          el.setAttribute('rel','noopener');
+        }
+      });
       return tpl.innerHTML;
     },
   },

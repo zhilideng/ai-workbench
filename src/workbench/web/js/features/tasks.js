@@ -67,7 +67,7 @@ export default {
       }
       if (request!==this.taskRequest) return;
       if (!this.sel) history.pushState({wbTask:id}, '');
-      if (this.sel?.id!==task.id){ this.logs={}; this.offsets={}; this.editing=null; }
+      if (this.sel?.id!==task.id){ this.logs={}; this.offsets={}; this.runArtifacts={}; this.editing=null; }
       if (selectProject && this.projects.some(p=>p.name===task.project)) this.cur=task.project;
       this.sel=task;
       this.prewarmSel();

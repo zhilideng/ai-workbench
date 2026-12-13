@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS runs (
     exit_code INTEGER,
     cost REAL DEFAULT 0,
     result TEXT DEFAULT '',
+    review_target TEXT NOT NULL DEFAULT '',
     images TEXT DEFAULT '[]',
     started_at REAL,
     ended_at REAL
@@ -98,6 +99,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("ssh_conns", "allow_root_bypass", "INTEGER DEFAULT 0"),
     ("runs", "images", "TEXT DEFAULT '[]'"),
     ("runs", "agent_turn_id", "TEXT NOT NULL DEFAULT ''"),
+    ("runs", "review_target", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 

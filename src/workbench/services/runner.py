@@ -142,7 +142,8 @@ class Runner:
         return len(self.jobs)
 
     # ---- 启动
-    async def start(self, task_id: int, message: Optional[str] = None, images: Optional[list[str]] = None) -> int:
+    async def start(self, task_id: int, message: Optional[str] = None, images: Optional[list[str]] = None,
+                    *, include_initial_attachments: bool = True) -> int:
         task = TaskRepo.get(task_id)
         if not task:
             raise NotFound("任务不存在")
@@ -158,7 +159,7 @@ class Runner:
         else:
             prompt = (task["description"] or task["title"]) + (f"\n\n补充说明：\n{message}" if message else "")
         cli_prompt = handoff_prompt(history, prompt) if history else prompt
-        if not resume:  # 新会话：带上任务首条消息的附件
+        if not resume and include_initial_attachments:
             images = TaskRepo.images(task) + (images or [])
         images = [i for i in (images or []) if Path(i).is_file()]
         run_id = RunRepo.enqueue(task_id, prompt, images)

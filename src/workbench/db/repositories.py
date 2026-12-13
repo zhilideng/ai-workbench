@@ -180,6 +180,25 @@ class RunRepo:
         return q("SELECT * FROM runs WHERE task_id=? ORDER BY id", (task_id,))
 
     @staticmethod
+    def latest(task_id: int) -> Optional[dict]:
+        return q("SELECT * FROM runs WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,), one=True)
+
+    @staticmethod
+    def recent_successes_before(task_id: int, run_id: int) -> list[dict]:
+        return q("SELECT id, result, review_target, started_at, ended_at FROM runs WHERE task_id=? AND id<? AND status='success' "
+                 "ORDER BY id DESC LIMIT 8", (task_id, run_id))
+
+    @staticmethod
+    def set_review_target(task_id: int, run_id: int, target: str) -> bool:
+        with closing(connect()) as conn, conn:
+            return conn.execute(
+                """UPDATE runs SET review_target=? WHERE task_id=? AND id=?
+                   AND id=(SELECT MAX(id) FROM runs WHERE task_id=?)
+                   AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status IN ('review','done') AND agent_id='')""",
+                (target, task_id, run_id, task_id, task_id),
+            ).rowcount == 1
+
+    @staticmethod
     def summaries(task_id: int) -> list[dict]:
         return q("SELECT id, status, exit_code, cost, started_at, ended_at, substr(prompt,1,200) prompt "
                  "FROM runs WHERE task_id=? ORDER BY id", (task_id,))

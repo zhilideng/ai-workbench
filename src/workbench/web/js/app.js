@@ -6,6 +6,7 @@ import {setProjectsRoot} from './core/paths.js';
 
 import attachments from './features/attachments.js';
 import board from './features/board.js';
+import browser from './features/browser.js';
 import composer from './features/composer.js';
 import conversation from './features/conversation.js';
 import format from './features/format.js';
@@ -14,6 +15,7 @@ import models from './features/models.js';
 import preview from './features/preview.js';
 import projects from './features/projects.js';
 import quota from './features/quota.js';
+import review from './features/review.js';
 import sidebar from './features/sidebar.js';
 import ssh from './features/ssh.js';
 import tasks from './features/tasks.js';
@@ -26,7 +28,7 @@ import modelPicker from './components/model-picker.js';
 import runActivity from './components/run-activity.js';
 import statusGlyph from './components/status-glyph.js';
 
-const FEATURES = [format, models, projects, tasks, sidebar, board, composer, conversation, logs, attachments, preview, ssh, quota];
+const FEATURES = [format, models, projects, tasks, sidebar, board, composer, conversation, logs, attachments, preview, ssh, quota, review, browser];
 const COMPONENTS = {ic: icon, sg: statusGlyph, 'cli-icon': cliIcon, 'agent-sessions': agentSessions, 'attachment-strip': attachmentStrip, 'model-picker': modelPicker, 'run-activity': runActivity};
 
 const app = Vue.createApp({
@@ -41,7 +43,7 @@ const app = Vue.createApp({
     },
     // 选择项目根目录（其下每个子目录是一个项目）：原生文件夹对话框；浏览器调试时退化为输入框
     async chooseProjectsRoot(){
-      if (this.sourceEditor) return;
+      if (this.sourceEditor || this.review) return;
       if (this.cfg.projects_root_locked) return alert('项目目录由环境变量 WB_PROJECTS_ROOT 指定，不能在应用内修改。');
       const path = isNative() ? await call('choose_directory', '选择项目目录')
                               : prompt('项目目录（其下每个子目录是一个项目）', this.cfg.projects_root || '');
@@ -50,12 +52,30 @@ const app = Vue.createApp({
       this.cur = '';
       this.projects = await api('/api/projects');
     },
-    // AI 回复里引用的本地文件：在桌面应用里用系统默认应用打开（如「预览」），浏览器里照常新开页面
-    async openLocalLink(e){
-      const a = e.target.closest && e.target.closest('a[data-wb-file]');
-      if (!a || !this.sel || !isNative()) return;
+    // 成果链接与对话末尾的成果卡片走同一个打开入口。
+    async openChatLink(e){
+      const a = e.target.closest?.('.ai-text a[href]');
+      if (!a || !this.sel || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const runId=a.closest('[data-output-run]')?.dataset.outputRun;
+      const item=this.runArtifacts[runId]?.artifacts.find(item=>item.target===a.getAttribute('data-wb-artifact'));
+      if (item){
+        e.preventDefault();
+        await this.openRunArtifact(runId,item,a);
+        return;
+      }
+      if (!isNative()) return;
+      const path=a.getAttribute('data-wb-file') || '';
+      const url=a.getAttribute('href') || '';
+      if (/\.html?$/i.test(path) || /^https?:\/\//i.test(url)){
+        e.preventDefault();
+        const item=path ? {kind:'html',target:path,label:path.split('/').pop()}
+          : {kind:'web',target:url,label:a.textContent.trim() || url};
+        this.openBrowser(this.sel,item,a);
+        return;
+      }
+      if (!path) return;
       e.preventDefault();
-      const r = await call('open_task_file', this.sel.id, a.getAttribute('data-wb-file'));
+      const r = await call('open_task_file', this.sel.id, path);
       if (r && !r.ok) alert(r.error);
     },
     async tick(){
@@ -97,7 +117,7 @@ const app = Vue.createApp({
     // 窗口重新获得焦点：补一次预热（常驻进程 / 预建会话空闲 15 分钟会关闭；已准备好时后端什么也不做）
     window.addEventListener('focus', ()=>this.prewarmDraft());
     document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) this.prewarmDraft(); });
-    document.addEventListener('click', this.openLocalLink);
+    document.addEventListener('click', this.openChatLink);
     // 阻止接收区之外的文件拖放触发页面跳转
     ['dragover','drop'].forEach(t=>window.addEventListener(t, e=>{
       if (e.defaultPrevented || ![...(e.dataTransfer?.types||[])].includes('Files')) return;
@@ -112,7 +132,7 @@ const app = Vue.createApp({
     window.addEventListener('popstate', this.clearTaskSelection);
     document.addEventListener('keydown', e=>{
       const mod = e.metaKey || e.ctrlKey;
-      if (this.sourceEditor) return;
+      if (this.sourceEditor || this.review) return;
       if (mod && e.key.toLowerCase()==='f'){ e.preventDefault(); this.openConversationSearch(); return; }
       if (this.conversationSearchOpen) return;
       if (mod && e.key.toLowerCase()==='n'){ e.preventDefault(); this.newTask(); }
@@ -128,6 +148,7 @@ const app = Vue.createApp({
       else if (this.pv && e.key==='0') this.pvReset();
       else if (this.pv && e.key==='1') this.pvActual();
       else if (e.key==='Escape' && this.editing) this.editing=null;
+      else if (e.key==='Escape' && this.browser) this.closeBrowser();
       else if (e.key==='Escape' && (this.sel || this.taskOpening)) this.closeTask();
     });
   },
@@ -141,4 +162,6 @@ window.wb = {
   newTask: () => vm.newTask(),
   switchProject: () => vm.switchProject(),
   chooseProjectsRoot: () => vm.chooseProjectsRoot(),
+  reviewEvent: event => vm.reviewEvent(event),
+  browserEvent: event => vm.browserEvent(event),
 };

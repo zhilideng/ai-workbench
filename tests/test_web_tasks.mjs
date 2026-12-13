@@ -5,11 +5,215 @@ import attachments from '../src/workbench/web/js/features/attachments.js';
 import board from '../src/workbench/web/js/features/board.js';
 import conversation from '../src/workbench/web/js/features/conversation.js';
 import {readAttachmentText} from '../src/workbench/web/js/core/attachment-view.js';
+import {artifactFileUrl, findArtifactLink} from '../src/workbench/web/js/core/paths.js';
 import {DRAFT_MAX_AGE} from '../src/workbench/web/js/core/reply-drafts.js';
 import preview from '../src/workbench/web/js/features/preview.js';
 import projects from '../src/workbench/web/js/features/projects.js';
+import review from '../src/workbench/web/js/features/review.js';
 import sidebar from '../src/workbench/web/js/features/sidebar.js';
 import taskFeature from '../src/workbench/web/js/features/tasks.js';
+
+test('成果链接定位到本轮的生成图片和已识别的网页', ()=>{
+  const task={id:9,workdir:'/workspace'};
+  const image={kind:'image',target:'/Users/demo/.codex/generated_images/run/output.png',run_id:32,image_id:1};
+  const page={kind:'web',target:'https://example.com'};
+  const document={kind:'pdf',target:'/workspace/dist/report.pdf'};
+  const artifacts=[image,page,document];
+  assert.equal(findArtifactLink(task,artifacts,'sandbox:'+image.target),image);
+  assert.equal(findArtifactLink(task,artifacts,'output.png'),image);
+  assert.equal(artifactFileUrl(task.id,image),'/api/tasks/9/review/images/32/1');
+  assert.equal(findArtifactLink(task,artifacts,'https://example.com/'),page);
+  assert.equal(findArtifactLink(task,artifacts,'https://example.com/unrelated'),undefined);
+  assert.equal(findArtifactLink(task,artifacts,'file:///workspace/dist/report.pdf'),document);
+  assert.equal(findArtifactLink(task,artifacts,'dist/report.pdf'),document);
+  assert.equal(findArtifactLink(task,artifacts,'sandbox:/mnt/data/report.pdf'),document);
+  assert.equal(findArtifactLink(task,[...artifacts,{kind:'pdf',target:'/workspace/source/report.pdf'}],'report.pdf'),undefined);
+});
+
+test('桌面会话中的网页和 HTML 成果打开独立浏览器', async t=>{
+  globalThis.window={pywebview:{api:{}}};
+  t.after(()=>{ delete globalThis.window; });
+  const task={id:9,status:'review'};
+  const published={kind:'web',target:'https://example.com',label:'网页'};
+  const local={kind:'html',target:'/workspace/dist/index.html',label:'index.html'};
+  const trigger={};
+  const vm={sel:task,runArtifacts:{31:{artifacts:[published,local]}},openBrowser:t.mock.fn(),openReview:t.mock.fn()};
+  await review.methods.openRunArtifact.call(vm,31,published,trigger);
+  await review.methods.openRunArtifact.call(vm,31,local,trigger);
+  assert.deepEqual(vm.openBrowser.mock.calls.map(call=>call.arguments),[[task,published,trigger,[local]],[task,local,trigger,[]]]);
+  assert.equal(vm.openReview.mock.callCount(),0);
+});
+
+test('验收页和聊天页只为对应的网站使用上一轮的本地网页，切换网址后不沿用旧备选', async t=>{
+  globalThis.window={pywebview:{api:{}}};
+  t.after(()=>{ delete globalThis.window; });
+  const site={kind:'web',target:'https://example.com/welcome'};
+  const other={kind:'web',target:'https://example.com/shop'};
+  const file={kind:'html',target:'/workspace/dist/index.html'};
+  const data={artifacts:[site,other],web_backups:{[site.target]:[file]}};
+  const r={data,task:{id:1}};
+  const vm={...review.methods,review:r,sel:r.task,runArtifacts:{1:data},openBrowser:t.mock.fn(),
+    stopReviewWeb(){},$nextTick(){}};
+  await vm.openRunArtifact(1,site);
+  await vm.openRunArtifact(1,other);
+  assert.deepEqual(vm.openBrowser.mock.calls.map(call=>call.arguments[3]),[[file],[]]);
+  vm.setReviewItem(site,true);
+  vm.failReviewItem(r,'403');
+  assert.equal(r.item,file);
+  assert.deepEqual(review.computed.reviewChoices.call(vm),[site,other,file]);
+  assert.deepEqual(data.artifacts,[site,other]);
+  vm.setReviewItem(other);
+  vm.failReviewItem(r,'404');
+  assert.equal(r.item,other);
+  assert.equal(r.loadError,'404');
+  assert.deepEqual(review.computed.reviewChoices.call(vm),[site,other]);
+});
+
+function nativeTrial(t,methods){
+  globalThis.window={pywebview:{api:methods}};
+  t.after(()=>{ delete globalThis.window; });
+  const item={kind:'app',target:'/project/示例.app'};
+  const vm={...review.methods,native:true,$refs:{},$nextTick(){},review:{
+    item,task:{id:1},data:{run_id:10,artifacts:[item]},feedback:true,mode:'whole',trial:'',
+    note:'背景变成紫色',marks:[],nextNumber:1,page:'',screenshot:null,ready:false,
+  }};
+  for (const [name,get] of Object.entries(review.computed)) Object.defineProperty(vm,name,{get});
+  return vm;
+}
+
+test('最新原生应用卡片可直接试用并展开修改面板，普通链接和历史成果不自动运行',async t=>{
+  const launch=t.mock.fn(async()=>({ok:true,compact:false}));
+  const vm=nativeTrial(t,{start_review_trial:launch});
+  const {item,data}=vm.review;
+  const task={id:1,status:'review',runs:[{id:9},{id:10}]};
+  const old={...data,run_id:9};
+  Object.assign(vm,{sel:task,review:null,runArtifacts:{9:old,10:data},syncBrowserVisibility:async()=>{},
+    $refs:{reviewDialog:{showModal(){},close(){}},reviewTitle:{focus(){}}}});
+  assert.equal(vm.canTryNativeArtifact(10,item),true);
+  assert.equal(vm.canTryNativeArtifact(9,item),false);
+  assert.equal(vm.canTryNativeArtifact(10,{...item,app_preview:'index.html'}),false);
+  await vm.openRunArtifact(10,item);
+  assert.equal(vm.reviewAppStart,true);
+  assert.equal(vm.review.feedback,true);
+  await vm.closeReview();
+  await vm.openReview(task,null,old,item,true);
+  assert.equal(vm.review.readOnly,true);
+  assert.equal(launch.mock.callCount(),0);
+  await vm.closeReview();
+  await vm.openReview(task,null,data,item,true);
+  assert.equal(launch.mock.callCount(),1);
+  assert.equal(vm.reviewAppStart,false);
+  assert.equal(vm.review.compact,false);
+  assert.equal(vm.review.feedback,true);
+  assert.equal(vm.canSendReview,false);
+  vm.review.note='把所有按钮改成圆角';
+  assert.equal(vm.canSendReview,true);
+});
+
+test('展开修改面板时可直接填写整体要求，有未填写标注时优先定位到该处',async t=>{
+  const vm=nativeTrial(t,{start_review_trial:async()=>({ok:true,compact:true}),
+    compact_review_trial:async()=>({ok:true})});
+  const focus=t.mock.fn();
+  vm.$nextTick=callback=>callback();
+  vm.$refs.reviewNote={focus};
+  vm.focusReviewMark=t.mock.fn();
+  await vm.startReviewTrial();
+  await vm.compactReviewTrial(false,true);
+  assert.equal(focus.mock.callCount(),1);
+  vm.review.marks=[{number:1,note:'字体放大'},{number:3,note:' '}];
+  await vm.compactReviewTrial(true);
+  await vm.compactReviewTrial(false,true);
+  assert.equal(vm.focusReviewMark.mock.calls[0].arguments[0],3);
+  assert.equal(vm.review.note,'背景变成紫色');
+  assert.equal(vm.canSendReview,false);
+});
+
+test('试用中的更多菜单可单独关闭，导入截图后直接框选并保留整体意见',async t=>{
+  const close=t.mock.fn(async()=>({ok:true}));
+  const vm=nativeTrial(t,{start_review_trial:async()=>({ok:true,compact:true}),
+    compact_review_trial:async()=>({ok:true}),close_review_trial:close});
+  const r=vm.review;
+  await vm.startReviewTrial();
+  await vm.compactReviewTrial(false);
+  r.more=true;
+  vm.cancelReview();
+  assert.equal(r.more,false);
+  assert.equal(close.mock.callCount(),0);
+  const image={url:'/uploads/example.png',path:'example.png'};
+  t.mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>image}));
+  await vm.chooseReviewImage({target:{files:[new File(['data'],'example.png')]}});
+  assert.equal(close.mock.callCount(),1);
+  assert.equal(r.trial,'');
+  assert.equal(vm.reviewAppStart,false);
+  assert.equal(vm.reviewImage,image.url);
+  assert.equal(r.mode,'part');
+  assert.equal(r.note,'背景变成紫色');
+  assert.equal(vm.canSendReview,true);
+});
+
+test('原生试用切换画面后可回看和补标，发送顺序独立于回看顺序',async t=>{
+  const api={
+    start_review_trial:async()=>({ok:true}),
+    close_review_trial:async()=>({ok:true}),
+    capture_review_screen:async key=>({ok:true,url:'/image/'+key}),
+  };
+  const vm=nativeTrial(t,api), r=vm.review;
+  const annotate=note=>{
+    vm.addReviewMark({region:{x:0,y:0,w:.25,h:.3},label:'截图局部'});
+    r.marks.at(-1).note=note;
+  };
+  for (const note of ['加粗','改圆角']){
+    await vm.startReviewTrial();
+    assert.ok(r.trial);
+    await vm.captureReviewApp();
+    assert.equal(r.trial,'');
+    assert.equal(r.mode,'part');
+    assert.equal(vm.reviewImageMarks.length,0);
+    r.imageFrame={key:r.key,source:r.screenshot.url,screenshot:r.screenshot};
+    annotate(note);
+  }
+  const [first,second]=vm.reviewAppFrames;
+  assert.notEqual(first.source,second.source);
+  await vm.startReviewTrial();
+  await vm.showReviewFrame(first);
+  assert.equal(vm.reviewImage,first.source);
+  assert.deepEqual(vm.reviewImageMarks.map(m=>m.number),[1]);
+  annotate('缩小');
+  await vm.showReviewFrame(second);
+  assert.deepEqual(vm.reviewImageMarks.map(m=>m.number),[2]);
+  r.ready=true;
+  vm.reviewFrameAttachment=t.mock.fn(async (frame,marks)=>marks.map(m=>m.number).join('-')+'.png');
+  const requests=t.mock.method(globalThis,'fetch',async()=>({ok:false,json:async()=>({detail:'暂时失败'})}));
+  await vm.sendReview();
+  assert.equal(requests.mock.callCount(),1);
+  assert.equal(vm.reviewFrameAttachment.mock.callCount(),2);
+  const {comments}=JSON.parse(requests.mock.calls[0].arguments[1].body);
+  assert.deepEqual(comments.map(c=>[c.note,c.image]),[
+    ['背景变成紫色',''],['加粗','1-3.png'],['改圆角','2.png'],['缩小','1-3.png'],
+  ]);
+  assert.equal(r.error,'暂时失败');
+  assert.equal(r.marks.length,3);
+  assert.equal(vm.canSendReview,true);
+});
+
+test('截取失败展开工具条，取消手动截取保留原生试用和意见',async t=>{
+  const vm=nativeTrial(t,{
+    start_review_trial:async()=>({ok:true,compact:true}),
+    capture_review_screen:async key=>key ? {ok:false,error:'窗口已关闭'} : {cancelled:true},
+    compact_review_trial:async()=>({ok:true}),
+  });
+  await vm.startReviewTrial();
+  const r=vm.review, key=r.trial;
+  assert.equal(r.compact,true);
+  await vm.captureReviewApp();
+  assert.equal(r.error,'窗口已关闭');
+  assert.equal(r.compact,false);
+  await vm.captureReviewApp(true);
+  assert.equal(r.trial,key);
+  assert.equal(vm.reviewLocked,false);
+  assert.equal(r.note,'背景变成紫色');
+  assert.equal(r.screenshot,null);
+});
 
 function setup(t){
   const pending=new Map();

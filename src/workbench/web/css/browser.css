@@ -1,0 +1,24 @@
+/* 对话右侧的内置浏览器 */
+.page-browser{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-left:1px solid var(--line);background:var(--panel)}
+.page-browser-header{display:flex;align-items:center;gap:5px;height:56px;flex:none;padding:0 10px;border-bottom:1px solid var(--line)}
+.page-browser-header .ibtn{flex:none;width:30px;height:30px;text-decoration:none}
+.page-browser-nav{display:flex;align-items:center;flex:none;gap:1px}
+.page-browser-next svg{transform:scaleX(-1)}
+.page-browser-location{display:flex;align-items:center;gap:7px;min-width:0;flex:1;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text-3);font-size:12px}
+.page-browser-location>svg{flex:none;color:var(--muted)}
+.page-browser-status{display:flex;align-items:center;gap:6px;padding:4px 12px;flex:none;font-size:12px;color:var(--muted);background:var(--bg);border-bottom:1px solid var(--line-3)}
+.page-browser-stage{position:relative;flex:1;min-height:0;min-width:0;background:var(--panel)}
+.page-browser-error{height:100%;display:grid;place-content:center;justify-items:center;padding:18px;text-align:center;color:var(--text-3)}
+.page-browser-error .btn{margin-top:3px}
+@media(min-width:1141px){
+  .app:has(> .page-browser){grid-template-columns:var(--sidebar-width) minmax(0,1fr) clamp(430px,47vw,910px)}
+  .app:has(> .page-browser) > main .topbar{gap:8px;padding-inline:14px}
+  .app:has(> .page-browser) > main .topbar .crumb > .hide-m,
+  .app:has(> .page-browser) > main .topbar .takeover-label{display:none}
+  .app:has(> .page-browser[data-expanded="true"])>main{visibility:hidden}
+  .page-browser[data-expanded="true"]{grid-column:2/4;grid-row:1;z-index:1}
+}
+@media(max-width:1140px){
+  .page-browser{position:fixed;inset:0;z-index:65}
+  .page-browser .page-browser-expand{display:none}
+}

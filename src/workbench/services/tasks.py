@@ -232,7 +232,8 @@ def prewarm_task(task_id: int) -> dict:
 
 async def send(runner: Runner, task_id: int, *, message: Optional[str] = None, model: Optional[str] = None,
                effort: Optional[str] = None, permission_mode: Optional[str] = None, engine: Optional[str] = None,
-               edit_run_id: Optional[int] = None, images: Optional[list[str]] = None) -> dict:
+               edit_run_id: Optional[int] = None, images: Optional[list[str]] = None,
+               include_initial_attachments: bool = True) -> dict:
     """继续对话 / 重新执行。engine / model / effort / permission_mode 随发送一起提交，从这一轮起生效。
     edit_run_id：编辑某条已发送的消息——回退到它之前，用新内容重新发送（该条及之后的记录被替换）。"""
     if runner.is_running(task_id):
@@ -258,7 +259,7 @@ async def send(runner: Runner, task_id: int, *, message: Optional[str] = None, m
             # 从头开始：新内容和附件作为任务首条消息。
             TaskRepo.update(task_id, touch=False, images=json.dumps(imgs))
             return {"run_id": await runner.start(task_id, None)}
-    return {"run_id": await runner.start(task_id, message, imgs)}
+    return {"run_id": await runner.start(task_id, message, imgs, include_initial_attachments=include_initial_attachments)}
 
 
 async def rewind(task_id: int, edit_run_id: int, message: str) -> bool:
@@ -305,7 +306,7 @@ def cancel(runner: Runner, task_id: int) -> dict:
 
 # ---------------------------------------------------------------- 文件
 
-def resolve_file(task_id: int, path: str) -> Path:
+def resolve_file(task_id: int, path: str, *, application: bool = False) -> Path:
     """AI 回复里引用的本地文件：只允许任务工作目录、项目目录和 uploads 内的文件。"""
     t = TaskRepo.get(task_id)
     if not t:
@@ -319,14 +320,18 @@ def resolve_file(task_id: int, path: str) -> Path:
         except WorkbenchError:
             if not t["workdir"]:
                 raise
-    roots = [Path(p).resolve() for p in (t["workdir"], source, str(uploads.uploads_dir())) if p]
+    roots = [Path(p).resolve() for p in (t["workdir"], source, "" if application else str(uploads.uploads_dir())) if p]
     raw = path[7:] if path.startswith("file://") else path
     cand = Path(raw).expanduser()
     for f in ([cand] if cand.is_absolute() else [r / cand for r in roots]):
         f = f.resolve()
-        if f.is_file() and any(f.is_relative_to(r) for r in roots):
+        if not any(f.is_relative_to(r) for r in roots):
+            continue
+        if application and f.suffix.lower() == ".app" and (f / "Contents" / "Info.plist").is_file():
             return f
-    raise NotFound("文件不存在或不在任务目录内")
+        if not application and f.is_file():
+            return f
+    raise NotFound("应用不存在或不在任务目录内" if application else "文件不存在或不在任务目录内")
 
 
 def run_events(run_id: int, offset: int = 0, activity: bool = False) -> dict:

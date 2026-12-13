@@ -86,7 +86,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     window = webview.create_window(
         APP_NAME, f"{server.url}/?wb_token={token}", js_api=bridge,
         width=1380, height=900, min_size=(960, 620), background_color="#F4F5F7", text_select=True)
-    bridge._attach(window)
+    bridge._attach(window, server.url)
 
     def open_notification_task(task_id: int):
         # pywebview 等待 WKWebView 执行 JS，不能在 AppKit 主线程调用。
@@ -120,6 +120,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     def js(code: str):
         return lambda: window.evaluate_js(code)
 
+    def reload_window():
+        bridge._close_previews()
+        window.load_url(f"{server.url}/")
+
     notifications = None
     try:
         from workbench.desktop.notifications import TaskNotifications
@@ -138,7 +142,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             MenuAction("选择项目目录…", js("window.wb && window.wb.chooseProjectsRoot()")),
             MenuAction("在访达中打开数据目录", lambda: bridge.reveal(str(settings.paths.data))),
             MenuSeparator(),
-            MenuAction("重新载入", lambda: window.load_url(f"{server.url}/")),
+            MenuAction("重新载入", reload_window),
         ]),
     ]
 

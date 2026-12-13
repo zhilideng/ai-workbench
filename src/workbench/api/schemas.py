@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TaskIn(BaseModel):
@@ -60,6 +60,29 @@ class RunIn(BaseModel):
     # 编辑某条已发送的消息：回退到该消息之前，用新内容重新发送（该条及之后的记录会被替换）
     edit_run_id: Optional[int] = None
     images: Optional[list[str]] = None  # 本条消息的附件（/api/uploads 返回的 path）
+
+
+class ReviewTargetIn(BaseModel):
+    run_id: int
+    target: str = Field(max_length=2048)
+
+
+class ReviewCommentIn(BaseModel):
+    scope: Literal["whole", "part"] = "whole"
+    note: str = Field(default="", max_length=8000)
+    target: str = Field(default="", max_length=2048)
+    page: str = Field(default="", max_length=2048)
+    location: str = Field(default="", max_length=1600)
+    selector: str = Field(default="", max_length=1000)
+    image: str = Field(default="", max_length=4096)
+    number: int | None = Field(default=None, ge=1)
+    annotated_frame: bool = False
+
+
+class ReviewFeedbackIn(ReviewCommentIn):
+    run_id: int | None = None
+    comments: list[ReviewCommentIn] = Field(default_factory=list, max_length=21)
+    images: list[str] = Field(default_factory=list, max_length=2)
 
 
 class SshIn(BaseModel):

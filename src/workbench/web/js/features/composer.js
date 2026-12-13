@@ -38,6 +38,7 @@ export default {
   methods:{
     // 后端已有同样设置的预建会话时什么也不做，可以放心多次调用
     prewarmDraft(){
+      if (this.review) return;
       const v=this.prewarmBody;
       if (v) for (const body of JSON.parse(v)) apiq('/api/tasks/prewarm',{method:'POST', body}).catch(()=>{});
     },

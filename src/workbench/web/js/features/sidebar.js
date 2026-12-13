@@ -77,7 +77,7 @@ export default {
   },
   methods:{
     async openConversationSearch(){
-      if (this.sourceEditor) return;
+      if (this.sourceEditor || this.review) return;
       if (!this.conversationSearchOpen){
         this.pswOpen=false;
         this.sourcesOpen=false;
