@@ -194,7 +194,7 @@ main:has(.board-topbar){background:
 .history-task{width:100%;display:grid;gap:2px;min-width:0;padding:6px;border:0;border-radius:6px;background:none;text-align:left}
 .history-task[draggable=true]{cursor:grab;user-select:none}
 .history-task.dragging{opacity:.4}
-.history-title{font-size:12.5px;font-weight:550}
+.history-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:550}
 .history-meta{display:flex;align-items:center;gap:5px;min-width:0;color:var(--text-3);font-size:11px;white-space:nowrap}
 .history-time{margin-left:auto;font-variant-numeric:tabular-nums}
 .done-history .more{width:100%}

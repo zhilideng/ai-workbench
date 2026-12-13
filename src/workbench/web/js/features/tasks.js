@@ -4,7 +4,7 @@ import {call, isNative} from '../core/native.js';
 
 export default {
   data(){ return {
-      tasks:[], tq:'', sel:null, tasksRefreshCount:0, tasksRefreshApplied:0,
+      tasks:[], sel:null, tasksRefreshCount:0, tasksRefreshApplied:0,
       taskRequest:0, taskOpening:false,
       statusLabel:{todo:'待办',queued:'排队中',running:'执行中',review:'待验收',done:'已完成',failed:'失败',cancelled:'已取消',unreported:'结果未确认'},
       manualStatuses:['todo','review','done','failed','cancelled'],
@@ -34,19 +34,15 @@ export default {
       return ids;
     },
     runningCount(){ return this.tasks.filter(this.isActive).length; },
-    openCountAll(){ return this.tasks.filter(this.isOpenTask).length; },
     filteredTasks(){
-      const k=this.tq.toLowerCase();
-      return this.tasks.filter(t=>(!this.cur||t.project===this.cur) && (!k||(t.title+t.description+t.id).toLowerCase().includes(k)));
+      return this.cur ? this.tasks.filter(t=>t.project===this.cur) : this.tasks;
     },
   },
   methods:{
     isChildTask(t){ return !!(t.agent_id || t.parent_task_id); },
     displayTaskStatus(t){ return this.completedChildIds.has(t.id) ? 'done' : t.status; },
-    isOpenTask(t){ return ['todo','review'].includes(this.displayTaskStatus(t)); },
     isActive(t){ return t && (t.status==='running'||t.status==='queued'); },
     countRunning(n){ return this.tasks.filter(t=>t.project===n&&this.isActive(t)).length; },
-    countOpen(n){ return this.tasks.filter(t=>t.project===n&&this.isOpenTask(t)).length; },
     async refreshTasks(){
       const request=++this.tasksRefreshCount;
       const tasks=await apiq('/api/tasks');
@@ -54,7 +50,7 @@ export default {
       this.tasksRefreshApplied=request;
       this.tasks=tasks;
     },
-    async openTask(id){
+    async openTask(id, {selectProject=false}={}){
       const request=++this.taskRequest;
       this.sideOpen=false;
       this.taskOpening=true;
@@ -72,6 +68,7 @@ export default {
       if (request!==this.taskRequest) return;
       if (!this.sel) history.pushState({wbTask:id}, '');
       if (this.sel?.id!==task.id){ this.logs={}; this.offsets={}; this.editing=null; }
+      if (selectProject && this.projects.some(p=>p.name===task.project)) this.cur=task.project;
       this.sel=task;
       this.prewarmSel();
       await this.pullLogs(true);
@@ -90,7 +87,11 @@ export default {
       this.clearTaskSelection();
       if (back) history.back();
     },
-    newTask(){ this.sideOpen=false; this.closeTask(); this.$nextTick(()=>this.$refs.promptInput && this.$refs.promptInput.focus()); },
+    newTask(projectName=this.sel?.project){
+      const project=this.projects.find(p=>p.name===projectName) || this.curProject;
+      if (project) this.pick(project.name,{focusComposer:true});
+      else this.switchProject({forNewTask:true});
+    },
     cancel(){ return this.quickCancel(this.sel); },
     async patch(body){
       const request=this.taskRequest;

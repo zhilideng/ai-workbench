@@ -13,34 +13,21 @@ export default {
         {key:'failed',label:'异常 / 取消',s:['failed','cancelled','unreported'],icon:'x',emptyIcon:'fail',empty:'没有异常任务'}],
   }; },
   computed:{
-    boardTasks(){
-      if (!this.tq) return this.filteredTasks;
-      const matching=new Set(this.filteredTasks.map(t=>t.id));
-      for (const t of this.filteredTasks){
-        if (t.parent_task_id) matching.add(t.parent_task_id);
-      }
-      return this.tasks.filter(t=>matching.has(t.id) && (!this.cur || t.project===this.cur));
-    },
     columnTasks(){
       return Object.fromEntries(this.columns.map(c=>[c.key,this.colTasks(c)]));
     },
     doneHistory(){ return this.columnTasks.done.slice(RECENT_DONE); },
-    listTasks(){
-      const matching=new Set(this.filteredTasks.map(t=>t.id));
-      return this.tasks.filter(t=>!this.isChildTask(t) && (!this.cur || t.project===this.cur)
-        && (matching.has(t.id) || this.agentChildren.get(t.id)?.some(child=>matching.has(child.id))));
-    },
+    listTasks(){ return this.filteredTasks.filter(t=>!this.isChildTask(t)); },
     // 正在拖动的卡片（用来提示哪些列可以放）
     dragTask(){ return this.dragId ? this.tasks.find(x=>x.id===this.dragId) || null : null; },
   },
   watch:{
-    tq(v){ this.colLimits={}; this.doneHistoryOpen=!!v; },
-    cur(){ this.doneHistoryOpen=!!this.tq; },
+    cur(){ this.doneHistoryOpen=false; },
     view(v){ localStorage.setItem('wb.view', v); },
   },
   methods:{
     colTasks(c){
-      const tasks=this.boardTasks.filter(t=>c.s.includes(this.displayTaskStatus(t)));
+      const tasks=this.filteredTasks.filter(t=>c.s.includes(this.displayTaskStatus(t)));
       if (c.key==='done') return tasks.sort((a,b)=>b.updated_at-a.updated_at || b.id-a.id);
       const byId=new Map(tasks.map(t=>[t.id,t]));
       const ordered=new Map();

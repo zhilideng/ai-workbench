@@ -20,13 +20,14 @@ import tasks from './features/tasks.js';
 
 import agentSessions from './components/agent-sessions.js';
 import attachmentStrip from './components/attachment-strip.js';
+import cliIcon from './components/cli-icon.js';
 import icon from './components/icon.js';
 import modelPicker from './components/model-picker.js';
 import runActivity from './components/run-activity.js';
 import statusGlyph from './components/status-glyph.js';
 
 const FEATURES = [format, models, projects, tasks, sidebar, board, composer, conversation, logs, attachments, preview, ssh, quota];
-const COMPONENTS = {ic: icon, sg: statusGlyph, 'agent-sessions': agentSessions, 'attachment-strip': attachmentStrip, 'model-picker': modelPicker, 'run-activity': runActivity};
+const COMPONENTS = {ic: icon, sg: statusGlyph, 'cli-icon': cliIcon, 'agent-sessions': agentSessions, 'attachment-strip': attachmentStrip, 'model-picker': modelPicker, 'run-activity': runActivity};
 
 const app = Vue.createApp({
   mixins: FEATURES,
@@ -112,6 +113,8 @@ const app = Vue.createApp({
     document.addEventListener('keydown', e=>{
       const mod = e.metaKey || e.ctrlKey;
       if (this.sourceEditor) return;
+      if (mod && e.key.toLowerCase()==='f'){ e.preventDefault(); this.openConversationSearch(); return; }
+      if (this.conversationSearchOpen) return;
       if (mod && e.key.toLowerCase()==='n'){ e.preventDefault(); this.newTask(); }
       else if (mod && e.key.toLowerCase()==='k'){ e.preventDefault(); this.switchProject(); }
       else if (e.key==='Escape' && this.pswOpen) this.pswOpen=false;

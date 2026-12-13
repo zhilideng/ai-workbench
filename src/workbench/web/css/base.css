@@ -56,6 +56,8 @@ a{color:var(--run-ink);text-underline-offset:2px}a:hover{color:var(--run)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .mono{font-family:var(--mono)}
 .spacer{flex:1}
+.cli-icon{display:inline-block;flex:none;vertical-align:middle}
+@media(prefers-color-scheme:dark){.cli-icon[data-engine="codex"]{filter:invert(1)}}
 .ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .kbd{font-size:10.5px;font-weight:500;color:var(--muted);background:var(--sunk);border-radius:5px;padding:0 5px;line-height:18px;flex:none}
@@ -70,7 +72,10 @@ a{color:var(--run-ink);text-underline-offset:2px}a:hover{color:var(--run)}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{50%{opacity:.3}}
 
-.app{display:grid;grid-template-columns:clamp(224px,18vw,300px) minmax(0,1fr);height:100vh}
+.app{
+  --sidebar-width:clamp(216px,19vw,296px);
+  display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr);height:100vh;
+}
 
 /* ---------- 状态信号灯：侧边栏、看板列头、列表、任务页共用 ---------- */
 .sti{position:relative;width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:none;color:#fff}

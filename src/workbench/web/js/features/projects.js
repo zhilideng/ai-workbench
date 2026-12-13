@@ -7,11 +7,26 @@ const ancestors = path => path === '/' ? ['/'] : [...ancestors(parentFolder(path
 
 export default {
   data(){ return {
-    cfg:{}, projects:[], cur:localStorage.getItem('wb.cur')||'', pq:'',
-    sourcesOpen:false, sourceSelection:{}, sourceEditor:null, folderPicker:null,
+    cfg:{}, projects:[], cur:localStorage.getItem('wb.cur')||'', pq:'', projectDetail:'', projectOffset:0,
+    sourcesOpen:false, sourceSelection:{}, sourceEditor:null, folderPicker:null, chooseForNewTask:false,
   }; },
   computed:{
-    visibleProjects(){ return this.projects.filter(p=>p.name.toLowerCase().includes(this.pq.toLowerCase())); },
+    visibleProjects(){
+      const key=this.pq.trim().toLowerCase();
+      if (!key) return this.projects;
+      const matches=value=>value?.toLowerCase().includes(key);
+      const taskProjects=new Set(this.tasks.filter(t=>matches(t.title)).map(t=>t.project));
+      const hosts=new Map(this.sshConnections.map(c=>[c.id,c.host]));
+      return this.projects.filter(p=>taskProjects.has(p.name) || matches(p.name) || matches(p.path) ||
+        p.sources?.some(s=>[s.path,s.connection,hosts.get(s.ssh_id)].some(matches)));
+    },
+    projectDetailTasks(){
+      if (!this.projectDetail) return [];
+      const key=this.pq.trim().toLowerCase();
+      const matches=t=>key && t.title.toLowerCase().includes(key) ? 1 : 0;
+      return this.tasks.filter(t=>t.project===this.projectDetail && !t.parent_task_id)
+        .sort((a,b)=>matches(b)-matches(a) || b.updated_at-a.updated_at || b.id-a.id);
+    },
     curProject(){ return this.projects.find(p=>p.name===this.cur); },
     projectSources(){ return this.curProject?.sources || []; },
     activeSource(){
@@ -54,6 +69,12 @@ export default {
     },
   },
   watch:{
+    pq(){ this.projectDetail=''; },
+    pswOpen(open){
+      if (open) return;
+      this.chooseForNewTask=false;
+      this.projectDetail='';
+    },
     cur(v){
       localStorage.setItem('wb.cur', v);
       this.colLimits={};
@@ -70,10 +91,42 @@ export default {
     sourceKey(s){ return s.ssh_id + ':' + s.path; },
     sourceLabel(s){ return s.ssh_id ? this.sshConnections.find(c=>c.id===s.ssh_id)?.name || s.connection : '本机'; },
     sourceDisplay(s){ return s.ssh_id ? s.path : this.shortPath(s.path); },
-    switchProject(){ if (this.sourceEditor) return; if (!this.pswOpen) this.togglePsw(); this.sideOpen=true; },
-    pick(name){ this.cur=name; this.pswOpen=false; this.sideOpen=false; this.closeTask(); },
+    projectLocation(p, compact=false){
+      const source=p.sources?.find(s=>s.path===p.path) || p.sources?.[0];
+      if (!source) return p.path;
+      const path=this.sourceDisplay(source);
+      const parts=path.split('/');
+      const label=compact && parts.length>4 ? '…/'+parts.slice(-2).join('/') : path;
+      return this.sourceLabel(source)+' · '+label;
+    },
+    switchProject({forNewTask=false}={}){
+      if (this.sourceEditor) return;
+      this.chooseForNewTask=forNewTask;
+      if (!this.pswOpen) this.togglePsw();
+      this.sideOpen=true;
+    },
+    pick(name, {focusComposer=this.chooseForNewTask}={}){
+      this.cur=name;
+      this.pswOpen=false;
+      this.sideOpen=false;
+      this.closeTask();
+      if (name && focusComposer) this.$nextTick(()=>this.$refs.promptInput?.focus());
+    },
     pickFirstProject(){ const p=this.visibleProjects[0]; if (p) this.pick(p.name); },
+    previewProject(name, row){
+      if (this.chooseForNewTask) return;
+      this.projectOffset=row.getBoundingClientRect().top-this.$refs.projectPopup.getBoundingClientRect().top;
+      this.projectDetail=name;
+    },
+    focusProjectSessions(name, row){
+      this.previewProject(name,row);
+      this.$nextTick(()=>this.$refs.projectSessions?.querySelector('button')?.focus());
+    },
+    focusPreviewProject(){
+      this.$refs.projectPopup?.querySelector('.psw-option.active input')?.focus();
+    },
     togglePsw(){ this.sourcesOpen=false; this.pswOpen=!this.pswOpen; if (this.pswOpen){ this.pq=''; this.$nextTick(()=>this.$refs.projSearch?.focus()); } },
+    closeProjectPicker(){ this.pswOpen=false; this.$refs.projectBrowse?.focus(); },
     selectProjectSource(s){
       const key=this.sourceKey(s);
       this.sourceSelection[this.cur]=key;

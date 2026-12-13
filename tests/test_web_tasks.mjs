@@ -7,6 +7,7 @@ import conversation from '../src/workbench/web/js/features/conversation.js';
 import {readAttachmentText} from '../src/workbench/web/js/core/attachment-view.js';
 import {DRAFT_MAX_AGE} from '../src/workbench/web/js/core/reply-drafts.js';
 import preview from '../src/workbench/web/js/features/preview.js';
+import projects from '../src/workbench/web/js/features/projects.js';
 import sidebar from '../src/workbench/web/js/features/sidebar.js';
 import taskFeature from '../src/workbench/web/js/features/tasks.js';
 
@@ -52,6 +53,52 @@ test('退出会话后忽略还未返回的请求', async t=>{
   assert.equal(vm.sel, null);
   assert.equal(vm.taskOpening, false);
   assert.equal(history.pushState.mock.callCount(), 0);
+});
+
+test('从侧栏打开其他项目的会话时同步项目，过时的请求不改变项目', async t=>{
+  const {vm, pending}=setup(t);
+  Object.assign(vm,{cur:'甲',projects:[{name:'甲'},{name:'乙'},{name:'丙'}]});
+  const first=vm.openTask(1,{selectProject:true});
+  const last=vm.openTask(2,{selectProject:true});
+  pending.get('/api/tasks/2')({id:2,project:'乙'});
+  await last;
+  pending.get('/api/tasks/1')({id:1,project:'丙'});
+  await first;
+  assert.equal(vm.cur,'乙');
+  assert.equal(vm.sel.id,2);
+});
+
+test('从全部项目新建会话会打开项目选择，选中后聚焦输入框', t=>{
+  const focusSearch=t.mock.fn();
+  const focusComposer=t.mock.fn();
+  const vm={
+    ...projects.methods, newTask:taskFeature.methods.newTask,
+    cur:'', sel:null, projects:[{name:'示例'}],
+    $refs:{projSearch:{focus:focusSearch},promptInput:{focus:focusComposer}},
+    $nextTick(callback){ callback(); }, closeTask(){},
+  };
+  vm.newTask();
+  assert.equal(vm.chooseForNewTask,true);
+  assert.equal(vm.pswOpen,true);
+  assert.equal(focusSearch.mock.callCount(),1);
+  vm.pick('示例');
+  assert.equal(vm.cur,'示例');
+  assert.equal(vm.pswOpen,false);
+  assert.equal(focusComposer.mock.callCount(),1);
+});
+
+test('在来自全部项目的会话中开启新会话时沿用当前会话的项目', t=>{
+  const pick=t.mock.fn();
+  const switchProject=t.mock.fn();
+  taskFeature.methods.newTask.call({sel:{project:'示例'},projects:[{name:'示例'}],pick,switchProject});
+  assert.deepEqual(pick.mock.calls[0].arguments,['示例',{focusComposer:true}]);
+  assert.equal(switchProject.mock.callCount(),0);
+});
+
+test('项目行的新建会话使用该项目', t=>{
+  const pick=t.mock.fn();
+  taskFeature.methods.newTask.call({sel:{project:'甲'},curProject:{name:'乙'},projects:[{name:'甲'},{name:'乙'},{name:'丙'}],pick},'丙');
+  assert.deepEqual(pick.mock.calls[0].arguments,['丙',{focusComposer:true}]);
 });
 
 test('切换会话和返回看板后，各自保留回复文字与图片', async t=>{
@@ -305,13 +352,17 @@ test('多张图片里单张上传失败后，只重试失败的一张', async t=
 
 function taskLayout(t, rows){
   const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
-  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null,setItem:()=>{}}});
+  const values=new Map();
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:key=>values.get(key) ?? null, setItem:(key,value)=>values.set(key,value),
+  }});
   t.after(()=>{
     if (storage) Object.defineProperty(globalThis,'localStorage',storage);
     else delete globalThis.localStorage;
   });
-  const vm={cur:'', ...taskFeature.data(), ...sidebar.data(), ...board.data(),
-    tasks:rows.map(row=>({project:'示例',description:'',...row}))};
+  const tasks=rows.map(row=>({project:'示例',description:'',...row}));
+  const projects=[...new Set(tasks.map(t=>t.project))].map(name=>({name}));
+  const vm={cur:'',projects, ...taskFeature.data(), ...sidebar.data(), ...board.data(), tasks};
   for (const feature of [taskFeature,sidebar,board]){
     for (const [name,method] of Object.entries(feature.methods)) vm[name]=method.bind(vm);
     for (const [name,compute] of Object.entries(feature.computed)) Object.defineProperty(vm,name,{get:compute.bind(vm)});
@@ -319,7 +370,7 @@ function taskLayout(t, rows){
   return vm;
 }
 
-test('已完成列按更新时间保留三张卡片，其余仍可搜索和改变状态', t=>{
+test('已完成列按更新时间保留三张卡片，会话搜索不改变看板', t=>{
   const vm=taskLayout(t,[
     {id:5,status:'todo',updated_at:50,title:'待办'},
     {id:4,status:'done',updated_at:40,title:'最近完成'},
@@ -331,23 +382,235 @@ test('已完成列按更新时间保留三张卡片，其余仍可搜索和改�
   assert.deepEqual(vm.colVisible(done).map(task=>task.id),[1,4,3]);
   assert.deepEqual(vm.doneHistory.map(task=>task.id),[2]);
   assert.equal(vm.dropTarget(vm.doneHistory[0],vm.columns[0]),'todo');
-  vm.tq='主会话';
-  assert.deepEqual(vm.colVisible(done).map(task=>task.id),[2]);
-  assert.equal(vm.doneHistory.length,0);
+  vm.conversationQuery='主会话';
+  assert.deepEqual(vm.conversationSearchResults.map(task=>task.id),[2]);
+  assert.deepEqual(vm.colVisible(done).map(task=>task.id),[1,4,3]);
+  assert.deepEqual(vm.doneHistory.map(task=>task.id),[2]);
 });
 
-test('主会话默认收起子会话，搜索子会话时保留主会话和进度', t=>{
+test('搜索子会话后可直接打开，主会话保留子会话和进度', t=>{
   const vm=taskLayout(t,[
     {id:3,status:'failed',updated_at:30,title:'兼容性检查',parent_task_id:1},
     {id:2,status:'review',updated_at:20,title:'核对说明',parent_task_id:1},
     {id:1,status:'review',updated_at:10,title:'主会话'},
   ]);
-  const parent=()=>vm.sideGroups[0].items[0];
+  const parent=()=>vm.sideProjects[0].groups[0].items[0];
   assert.equal(parent().childrenOpen,false);
-  vm.sideClosed.review=true;
-  vm.tq='兼容性';
-  assert.equal(vm.sideGroups[0].closed,false);
+  vm.toggleSideProject(vm.sideProjects[0]);
+  assert.equal(vm.sideProjects[0].open,false);
+  vm.conversationQuery='兼容性';
+  assert.deepEqual(vm.conversationSearchResults.map(task=>task.id),[3]);
+  vm.openTask=t.mock.fn();
+  vm.$refs={};
+  vm.openConversationSearchResult(vm.conversationSearchResults[0]);
+  assert.deepEqual(vm.openTask.mock.calls[0].arguments,[3,{selectProject:true}]);
+  assert.equal(vm.conversationQuery,'');
+  assert.equal(vm.sideProjects[0].open,false);
+  vm.sel={id:3};
   assert.equal(parent().childrenOpen,true);
-  assert.deepEqual(parent().children.map(task=>task.id),[3]);
+  assert.deepEqual(parent().children.map(task=>task.id),[2,3]);
   assert.deepEqual([parent().completed,parent().total],[1,2]);
+});
+
+test('侧栏沿用近期项目作为初始选择，展开和打开项目不会替换选择', t=>{
+  const vm=taskLayout(t,[
+    {id:4,project:'甲',title:'修复订单',status:'running',updated_at:40},
+    {id:3,project:'乙',title:'优化搜索',status:'review',updated_at:30},
+    {id:2,project:'丙',title:'草稿',status:'todo',updated_at:20},
+    {id:1,project:'丁',title:'刷新首页',status:'done',updated_at:10},
+  ]);
+  vm.cur='甲';
+  sidebar.watch.projects.call(vm);
+  assert.deepEqual(vm.sideProjects.map(p=>p.name),['甲','乙','丙']);
+  vm.toggleSideProject(vm.sideProjects.find(p=>p.name==='乙'));
+  assert.deepEqual(vm.sideProjects.filter(p=>p.open).map(p=>p.name),['甲','乙']);
+  vm.conversationQuery='首页';
+  assert.deepEqual(vm.conversationSearchResults.map(task=>task.project),['丁']);
+  assert.deepEqual(vm.sideProjects.map(p=>p.name),['甲','乙','丙']);
+  assert.deepEqual(vm.filteredTasks.map(task=>task.project),['甲']);
+  vm.cur='丁';
+  sidebar.watch.cur.call(vm,'丁');
+  assert.deepEqual(vm.sideProjects.map(p=>p.name),['甲','乙','丙']);
+  vm.setSideProject('丁',true);
+  assert.deepEqual(vm.sideProjects.map(p=>p.name),['甲','乙','丙','丁']);
+  for (const name of ['甲','乙','丙']) vm.setSideProject(name,false);
+  assert.deepEqual(sidebar.data().savedSideProjects,['丁']);
+  vm.setSideProject('丁',false);
+  assert.deepEqual(sidebar.data().savedSideProjects,[]);
+  assert.deepEqual(vm.sideProjects,[]);
+});
+
+test('单击已展开的其他项目名直接切换看板，保留各项目的展开状态', t=>{
+  const vm=taskLayout(t,[
+    {id:1,project:'API 服务',status:'todo'},
+    {id:2,project:'产品官网',status:'review'},
+  ]);
+  vm.cur='API 服务';
+  vm.savedSideProjects=['API 服务','产品官网'];
+  vm.pick=projects.methods.pick.bind(vm);
+  const site=()=>vm.sideProjects[1];
+  vm.toggleSideProject(site());
+  assert.equal(vm.cur,'API 服务');
+  assert.equal(site().open,true);
+  vm.openSideProject(site());
+  assert.equal(vm.cur,'产品官网');
+  assert.deepEqual(vm.filteredTasks.map(t=>t.id),[2]);
+  assert.deepEqual(vm.sideProjects.map(p=>p.open),[true,true]);
+  vm.openSideProject(site());
+  assert.equal(site().open,false);
+  assert.equal(vm.cur,'产品官网');
+  vm.openSideProject(vm.sideProjects[0]);
+  assert.equal(vm.cur,'API 服务');
+  assert.equal(site().open,false);
+  vm.openSideProject(site());
+  assert.equal(vm.cur,'产品官网');
+  assert.equal(site().open,true);
+});
+
+test('左栏项目名和文件夹共用展开状态，收起时保留正在查看的会话', t=>{
+  const vm=taskLayout(t,[{id:1,project:'甲'},{id:2,project:'乙'}]);
+  vm.cur='甲';
+  vm.sel=vm.tasks[0];
+  vm.pick=t.mock.fn();
+  const group=()=>vm.sideProjects.find(p=>p.name==='甲');
+  assert.equal(group().open,true);
+  vm.openSideProject(group());
+  assert.equal(group().open,false);
+  assert.equal(vm.pick.mock.callCount(),0);
+  vm.openSideProject(group());
+  assert.equal(group().open,true);
+  assert.deepEqual(vm.pick.mock.calls[0].arguments,['甲']);
+  vm.openSideProject(group());
+  assert.equal(group().open,false);
+  vm.toggleSideProject(group());
+  assert.equal(group().open,true);
+  assert.equal(vm.pick.mock.callCount(),1);
+});
+
+test('悬停项目按行定位右侧会话，切换预览不切换看板或修改勾选', ()=>{
+  const vm={cur:'甲',savedSideProjects:['甲'],pq:'',tasks:[
+    ...[1,2,3,4].map(id=>({id,project:'乙',title:'任务 '+id,updated_at:id})),
+    {id:5,project:'甲',title:'检查文档',updated_at:5},
+    {id:6,project:'乙',title:'子会话',parent_task_id:1,updated_at:6},
+  ],$refs:{projectPopup:{getBoundingClientRect:()=>({top:40})}}};
+  const preview=(name,top)=>projects.methods.previewProject.call(vm,name,{getBoundingClientRect:()=>({top})});
+  const sessions=()=>projects.computed.projectDetailTasks.call(vm).map(t=>t.id);
+  preview('乙',180);
+  assert.equal(vm.projectOffset,140);
+  assert.deepEqual(sessions(),[4,3,2,1]);
+  preview('丙',230);
+  assert.equal(vm.projectOffset,190);
+  assert.deepEqual(sessions(),[]);
+  assert.equal(vm.cur,'甲');
+  assert.deepEqual(vm.savedSideProjects,['甲']);
+  projects.watch.pq.call(vm);
+  assert.equal(vm.projectDetail,'');
+  vm.chooseForNewTask=true;
+  preview('甲',130);
+  assert.equal(vm.projectDetail,'');
+});
+
+test('选择项目可以按源目录、SSH 主机和会话标题查找', ()=>{
+  const projectsList=[
+    {name:'前端',path:'/work/site',sources:[{path:'/work/site',ssh_id:0}]},
+    {name:'后端',path:'/srv/api',sources:[{path:'/srv/api',ssh_id:4,connection:'联调服'}]},
+  ];
+  const vm={projects:projectsList,sshConnections:[{id:4,host:'staging.internal'}],tasks:[
+    {id:12,project:'后端',title:'检查错误日志',updated_at:20},
+    {id:11,project:'后端',title:'修好支付回调',updated_at:10},
+  ]};
+  for (const [pq, name] of [['/work/site','前端'],['联调服','后端'],['staging.internal','后端'],['支付回调','后端']]){
+    vm.pq=pq;
+    assert.deepEqual(projects.computed.visibleProjects.call(vm).map(p=>p.name),[name]);
+  }
+  vm.projectDetail='后端';
+  assert.deepEqual(projects.computed.projectDetailTasks.call(vm).map(t=>t.id),[11,12]);
+});
+
+test('侧栏按可见会话分组，状态变化后移除空组', t=>{
+  const vm=taskLayout(t,[
+    {id:1,status:'failed'},{id:2,status:'todo'},{id:3,status:'queued'},
+    {id:4,status:'running'},{id:5,status:'review'},{id:6,status:'done'},
+  ]);
+  vm.toggleSideTasks(vm.sideProjects[0]);
+  const groups=()=>vm.sideProjects[0].groups;
+  assert.deepEqual(groups().map(g=>[g.key,g.items.length]),[
+    ['todo',1],['running',2],['review',1],['failed',1],['done',1],
+  ]);
+  vm.tasks[0].status='review';
+  assert.deepEqual(groups().map(g=>g.key),['todo','running','review','done']);
+  assert.deepEqual(groups()[2].items.map(t=>t.id),[5,1]);
+  vm.savedSideProjects=['示例'];
+  vm.tasks=[];
+  assert.deepEqual(groups(),[]);
+  assert.equal(vm.sideProjects[0].overflow,false);
+});
+
+test('收束时按完整列表取前五条，较新的失败会话不会挤掉第四条待验收', t=>{
+  const vm=taskLayout(t,[
+    {id:11,status:'failed'}, {id:10,status:'failed'},
+    {id:9,status:'todo'}, {id:8,status:'todo'},
+    {id:7,status:'review'}, {id:6,status:'review'},
+    {id:5,status:'failed'}, {id:4,status:'done'},
+  ].map(row=>({...row,updated_at:row.id})));
+  const ids=()=>vm.sideProjects[0].groups.flatMap(g=>g.items.map(t=>t.id));
+  const compact=ids();
+  vm.toggleSideTasks(vm.sideProjects[0]);
+  assert.deepEqual(ids(),[9,8,7,6,11,10,5,4]);
+  assert.deepEqual(compact,ids().slice(0,5));
+  vm.toggleSideTasks(vm.sideProjects[0]);
+  assert.deepEqual(ids(),compact);
+});
+
+test('每个项目默认只显示五条主会话，展开和收起互不影响', t=>{
+  const vm=taskLayout(t,['甲','乙'].flatMap((project,i)=>
+    ['failed','done','todo','review','todo','done'].map((status,j)=>({
+      id:10*i+j+1,project,status,updated_at:j,
+    }))));
+  vm.savedSideProjects=['甲','乙'];
+  const first=()=>vm.sideProjects[0];
+  const ids=()=>first().groups.flatMap(g=>g.items.map(t=>t.id));
+  assert.equal(first().overflow,true);
+  assert.deepEqual(ids(),[5,3,4,1,6]);
+  assert.deepEqual(first().groups.map(g=>g.key),['todo','review','failed','done']);
+  vm.toggleSideTasks(first());
+  assert.equal(first().showAll,true);
+  assert.deepEqual(ids(),[5,3,4,1,6,2]);
+  assert.equal(vm.sideProjects[1].showAll,false);
+  assert.equal(vm.sideProjects[1].groups.flatMap(g=>g.items).length,5);
+  vm.toggleSideTasks(first());
+  assert.equal(first().showAll,false);
+  assert.deepEqual(ids(),[5,3,4,1,6]);
+  vm.tasks.shift();
+  assert.equal(first().overflow,false);
+});
+
+test('执行中的子会话跟随主会话分组，主会话完成后不再单列', t=>{
+  const vm=taskLayout(t,[
+    {id:1,status:'review'},{id:2,status:'running',parent_task_id:1},
+  ]);
+  const groups=()=>vm.sideProjects[0].groups;
+  assert.deepEqual(groups().map(g=>g.key),['running']);
+  assert.equal(groups()[0].items[0].children[0].id,2);
+  vm.tasks[0].status='done';
+  assert.deepEqual(groups().map(g=>g.key),['done']);
+  assert.equal(groups()[0].items[0].completed,1);
+});
+
+test('选择靠后的主会话或子会话不改变前五条，展开后可以找到选中的子会话', t=>{
+  const vm=taskLayout(t,Array.from({length:8},(_,i)=>({
+    id:i+1,title:'任务 '+(i+1),status:i===0?'running':'done',updated_at:i+1,
+  })));
+  const ids=()=>vm.sideProjects[0].groups.flatMap(g=>g.items.map(t=>t.id));
+  assert.deepEqual(ids(),[1,8,7,6,5]);
+  vm.sel={id:2};
+  assert.deepEqual(ids(),[1,8,7,6,5]);
+  vm.tasks.push({id:9,project:'示例',status:'done',parent_task_id:3,updated_at:9});
+  vm.sel=vm.tasks.at(-1);
+  assert.deepEqual(ids(),[1,8,7,6,5]);
+  vm.toggleSideTasks(vm.sideProjects[0]);
+  assert.deepEqual(ids(),[1,8,7,6,5,4,3,2]);
+  assert.equal(vm.sideProjects[0].groups[1].items.find(t=>t.id===3).childrenOpen,true);
+  vm.toggleSideTasks(vm.sideProjects[0]);
+  assert.deepEqual(ids(),[1,8,7,6,5]);
 });

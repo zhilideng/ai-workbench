@@ -25,84 +25,127 @@
 <!-- 界面模板（Vue 在 DOM 中编译）。逻辑在 js/：core 为基础工具，features 为各功能模块，components 为组件 -->
 <div id="app" class="app">
   <div class="scrim" :class="{on:sideOpen}" @click="sideOpen=false"></div>
-  <!-- ============ 侧边栏：项目切换 + 任务列表 ============ -->
-  <aside aria-label="任务" :class="{open:sideOpen}">
+  <!-- ============ 侧边栏：项目与会话 ============ -->
+  <aside aria-label="项目与会话" :class="{open:sideOpen}">
     <div class="side-brand">
-      <div class="logo"><ic n="logo" :s="23"></ic></div>
-      <div class="brand-t">AI 工作台</div>
-    </div>
-    <div class="side-top">
-      <button type="button" class="workspace-nav" :aria-current="!sel ? 'page' : null"
-        @click="closeTask();sideOpen=false"><ic n="grid" :s="17"></ic>工作台</button>
-      <button type="button" class="ibtn" v-if="curProject" @click="openSsh" title="SSH 连接" aria-label="SSH 连接"><ic n="server" :s="17"></ic></button>
-      <button type="button" class="ibtn" @click="newTask" title="新任务（⌘N）" aria-label="新任务"><ic n="compose" :s="17"></ic></button>
-    </div>
-    <div class="psw" :class="{open:pswOpen}" ref="psw">
-      <button type="button" class="psw-btn" @click="togglePsw" :aria-expanded="pswOpen" aria-haspopup="listbox" title="切换项目（⌘K）">
-        <ic v-if="cur" n="folder" :s="17"></ic><span v-else class="ini all"><ic n="grid" :s="12"></ic></span>
-        <span class="name">{{ cur || '全部项目' }}</span>
-        <span v-if="cur ? countRunning(cur) : runningCount" class="count run">{{ cur ? countRunning(cur) : runningCount }}</span>
-        <span v-if="activeSource" class="project-badge">{{ sourceLabel(activeSource) }}</span>
-        <span v-else class="kbd">⌘K</span><ic class="chev" n="chevd" :s="13"></ic>
+      <button type="button" class="workspace-nav" title="返回工作台" @click="closeTask();sideOpen=false">
+        <span class="side-logo"><ic n="logo" :s="21"></ic></span><span class="side-brand-title ell">AI 工作台</span>
       </button>
-      <div class="psw-pop" v-if="pswOpen" role="listbox" aria-label="项目">
-        <input ref="projSearch" type="search" v-model="pq" placeholder="搜索项目" aria-label="搜索项目" @keydown.enter="pickFirstProject" @keydown.esc.stop="pswOpen=false">
-        <div class="psw-list">
-          <button type="button" class="pitem" :class="{active:cur===''}" @click="pick('')" v-if="!pq">
-            <span class="ini all"><ic n="grid" :s="12"></ic></span><span class="name">全部项目</span>
-            <span class="count" :class="{run:runningCount}">{{ runningCount || openCountAll }}</span></button>
-          <button type="button" v-for="p in visibleProjects" :key="p.name" class="pitem" :class="{active:cur===p.name}" @click="pick(p.name)" :title="p.path">
-            <span class="ini">{{ p.name.charAt(0) }}</span><span class="name">{{ p.name }}</span>
-            <span v-if="countRunning(p.name)" class="count run">{{ countRunning(p.name) }}</span>
-            <span v-else-if="countOpen(p.name)" class="count">{{ countOpen(p.name) }}</span></button>
-          <div v-if="!visibleProjects.length" class="side-empty">{{ cfg.projects_root ? '没有匹配的项目' : '还没有设置项目目录' }}</div>
+      <button type="button" class="ibtn" @click="openConversationSearch" aria-haspopup="dialog"
+        aria-label="搜索会话" title="搜索会话（⌘F）"><ic n="search" :s="19"></ic></button>
+    </div>
+    <div class="psw" ref="psw">
+      <button type="button" class="psw-btn" ref="projectBrowse" @click="togglePsw"
+        :aria-expanded="pswOpen" aria-haspopup="dialog" title="选择当前项目（⌘K）">
+        选择当前项目<ic class="chev" n="chevd" :s="14"></ic>
+      </button>
+      <button type="button" class="ibtn project-new" @click="openProjectEditor(false,$event.currentTarget)"
+        aria-label="新建项目" title="新建项目"><ic n="folder-add" :s="19" :w="1.8"></ic></button>
+      <div class="psw-pop" v-if="pswOpen" ref="projectPopup" role="dialog" aria-labelledby="psw-heading"
+        @mouseleave="projectDetail=''" @keydown.esc.stop="closeProjectPicker">
+        <header class="psw-heading" @mouseenter="projectDetail=''">
+          <h3 id="psw-heading">{{ chooseForNewTask ? '为新会话选择项目' : '显示在左栏的项目' }}</h3>
+          <button type="button" class="btn ghost sm" @click="closeProjectPicker">完成</button>
+        </header>
+        <input class="psw-search" ref="projSearch" type="search" v-model="pq" placeholder="搜项目名、路径、SSH 或会话" aria-label="搜索项目"
+          @mouseenter="projectDetail=''" @focus="projectDetail=''" @keydown.enter="pickFirstProject">
+        <div class="psw-list" @scroll="projectDetail=''">
+          <div v-for="p in visibleProjects" :key="p.name" class="psw-project-row"
+            @mouseenter="previewProject(p.name,$event.currentTarget)" @focusin="previewProject(p.name,$event.currentTarget)"
+            @keydown.right.prevent="focusProjectSessions(p.name,$event.currentTarget)">
+            <button v-if="chooseForNewTask" type="button" class="pitem psw-option" @click="pick(p.name)">
+              <ic n="folder" :s="16"></ic>
+              <span class="psw-option-text"><b class="ell">{{ p.name }}</b><small class="ell" :title="projectLocation(p)">{{ projectLocation(p,true) }}</small></span>
+              <ic class="chev" n="chevr" :s="12"></ic>
+            </button>
+            <template v-else>
+              <label class="pitem psw-option" :class="{active:projectDetail===p.name}">
+                <input type="checkbox" :aria-label="'在左栏显示 '+p.name" :checked="sideProjectNames.includes(p.name)"
+                  @change="setSideProject(p.name,$event.target.checked)">
+                <span class="psw-option-text"><b class="ell">{{ p.name }}</b><small class="ell" :title="projectLocation(p)">{{ projectLocation(p,true) }}</small></span>
+              </label>
+              <button type="button" class="ibtn" :aria-label="'打开 '+p.name+' 的看板'" title="打开项目看板" @click="pick(p.name)">
+                <ic n="chevr" :s="12"></ic>
+              </button>
+            </template>
+          </div>
+          <div v-if="!visibleProjects.length" class="side-empty">{{ projects.length ? '没有匹配的项目' : '还没有项目' }}</div>
         </div>
-        <button type="button" class="pitem psw-root" @click="pswOpen=false; chooseProjectsRoot()" :title="cfg.projects_root ? '项目目录：'+cfg.projects_root : '选择项目目录'">
-          <span class="ini all"><ic n="folder" :s="12"></ic></span>
-          <span class="name">{{ cfg.projects_root ? shortPath(cfg.projects_root) : '选择项目目录…' }}</span><span class="kbd">更改</span></button>
+        <div v-if="!chooseForNewTask && projectDetail" class="psw-flyout" :style="{'--row-top':projectOffset+'px'}">
+          <div class="psw-bridge">
+            <section class="psw-sessions" ref="projectSessions" :key="projectDetail" :aria-label="projectDetail+' 的会话'"
+              @keydown.left.prevent="focusPreviewProject">
+              <button v-for="t in projectDetailTasks" :key="t.id" type="button" class="pitem" :title="t.title"
+                @click="pswOpen=false;openTask(t.id,{selectProject:true})">
+                <cli-icon :engine="t.engine"></cli-icon><span class="name">{{ t.title }}</span>
+                <sg :s="t.status" :label="statusLabel[t.status]"></sg>
+              </button>
+              <p v-if="!projectDetailTasks.length" class="side-project-empty">暂无会话</p>
+            </section>
+          </div>
+        </div>
+        <footer v-if="!chooseForNewTask" class="psw-footer" @mouseenter="projectDetail=''">
+          <button type="button" class="btn sm ghost" @click="pick('')"><ic n="grid" :s="13"></ic>全部项目看板</button>
+          <button type="button" class="btn sm ghost" @click="pswOpen=false; chooseProjectsRoot()" :title="cfg.projects_root || '设置项目目录'">项目目录</button>
+        </footer>
       </div>
     </div>
-    <button type="button" class="project-new" @click="openProjectEditor(false,$event.currentTarget)"><ic n="plus" :s="16"></ic>新建项目</button>
-    <label class="side-search"><ic n="search" :s="16"></ic>
-      <input type="search" v-model="tq" aria-label="搜索任务" placeholder="搜索任务"></label>
-
     <nav class="threads" aria-label="会话列表">
-      <div v-for="g in sideGroups" :key="g.key" class="tgrp" :data-group="g.key">
-        <button type="button" class="tgrp-h" @click="toggleGroup(g.key)" :aria-expanded="!g.closed"><ic class="chev" n="chevr" :s="12"></ic>{{ g.label }}<span class="n">{{ g.items.length }}</span></button>
-        <template v-if="!g.closed">
-          <div v-for="t in g.items.slice(0, g.limit)" :key="t.id" class="thread-item">
-            <div class="thread-row">
-              <button type="button" class="titem" :aria-current="sel?.id===t.id ? 'true' : null"
-                :title="t.title+' · '+fmtTime(t.updated_at)" @click="openTask(t.id)">
-                <sg :s="t.status" :label="statusLabel[t.status]"></sg>
-                <span class="ti-main">
+      <section v-for="g in sideProjects" :key="g.name" class="side-project" :aria-label="g.name">
+        <div class="side-project-row" :class="{current:cur===g.name && !sel}">
+          <button type="button" class="ibtn project-disclosure" :aria-label="(g.open ? '收起 ' : '展开 ')+g.name+' 的会话'"
+            :title="g.open ? '收起会话' : '展开会话'" :aria-expanded="g.open" @click="toggleSideProject(g)">
+            <ic class="project-folder" :n="g.open ? 'folder-open' : 'folder'" :s="18" :w="1.7"></ic>
+            <ic class="chev" n="chevr" :s="16"></ic>
+          </button>
+          <button type="button" class="side-project-link" :title="g.name"
+            :aria-current="cur===g.name && !sel ? 'page' : null" :aria-expanded="g.open" @click="openSideProject(g)">
+            <span class="ell">{{ g.name }}</span>
+            <span v-if="countRunning(g.name)" class="count run" title="进行中的任务">{{ countRunning(g.name) }}</span>
+            <span v-else-if="cur===g.name && activeSource" class="side-source ell" :title="sourceLabel(activeSource)">{{ sourceLabel(activeSource) }}</span>
+          </button>
+          <button type="button" class="ibtn side-compose" @click="newTask(g.name)"
+            :aria-label="'在 '+g.name+' 新建会话'" :title="'在 '+g.name+' 新建会话'"><ic n="compose" :s="16" :w="1.8"></ic></button>
+        </div>
+        <div v-if="g.open" class="side-project-tasks">
+          <div v-for="group in g.groups" :key="group.key" role="group" :aria-label="statusLabel[group.key]">
+            <div v-for="t in group.items" :key="t.id" class="thread-item">
+              <div class="thread-row">
+                <button type="button" class="titem" :aria-current="sel?.id===t.id ? 'true' : null"
+                  :title="t.title+' · '+statusLabel[t.status]+' · '+fmtTime(t.updated_at)" @click="openTask(t.id,{selectProject:true})">
+                  <cli-icon :engine="t.engine"></cli-icon>
                   <span class="ti-title ell">{{ t.title }}</span>
-                  <span v-if="!cur" class="ti-project ell">{{ t.project }}</span>
-                </span>
-                <span v-if="!t.children.length" class="ti-time">{{ agoShort(t.updated_at) }}</span>
-              </button>
-              <button v-if="t.children.length" type="button" class="thread-toggle" :aria-expanded="t.childrenOpen"
-                :aria-controls="'thread-children-'+t.id" :aria-label="t.title+'的子会话，已完成 '+t.completed+' / '+t.total"
-                title="子会话 · 已完成 / 总数" @click="sideChildrenOpen[t.id]=!t.childrenOpen">
-                {{ t.completed }}/{{ t.total }}<ic class="chev" n="chevr" :s="12"></ic>
-              </button>
+                  <sg :s="t.status" :label="statusLabel[t.status]"></sg>
+                </button>
+                <button v-if="t.children.length" type="button" class="thread-toggle" :aria-expanded="t.childrenOpen"
+                  :aria-controls="'thread-children-'+t.id" :aria-label="t.title+'的子会话，已完成 '+t.completed+' / '+t.total"
+                  title="子会话 · 已完成 / 总数" @click="sideChildrenOpen[t.id]=!t.childrenOpen">
+                  {{ t.completed }}/{{ t.total }}<ic class="chev" n="chevr" :s="12"></ic>
+                </button>
+              </div>
+              <ul v-if="t.children.length" v-show="t.childrenOpen" :id="'thread-children-'+t.id" class="thread-children" aria-label="子会话">
+                <template v-if="t.childrenOpen">
+                  <li v-for="child in t.children" :key="child.id">
+                    <button type="button" class="titem" :aria-current="sel?.id===child.id ? 'true' : null"
+                      :title="child.title + (completedChildIds.has(child.id) && !['review','done'].includes(child.status) ? ' · 原状态 '+statusLabel[child.status] : '')" @click="openTask(child.id,{selectProject:true})">
+                      <cli-icon :engine="child.engine" :size="13"></cli-icon>
+                      <span class="ti-title ell">{{ child.title }}</span>
+                      <sg :s="displayTaskStatus(child)" :label="statusLabel[displayTaskStatus(child)]"></sg>
+                    </button>
+                  </li>
+                </template>
+              </ul>
             </div>
-            <ul v-if="t.children.length" v-show="t.childrenOpen" :id="'thread-children-'+t.id" class="thread-children" aria-label="子会话">
-              <template v-if="t.childrenOpen">
-                <li v-for="child in t.children" :key="child.id">
-                  <button type="button" class="titem" :aria-current="sel?.id===child.id ? 'true' : null"
-                    :title="child.title + (completedChildIds.has(child.id) && !['review','done'].includes(child.status) ? ' · 原状态 '+statusLabel[child.status] : '')" @click="openTask(child.id)">
-                    <sg :s="displayTaskStatus(child)"></sg><span class="ti-title ell">{{ child.title }}</span>
-                    <span class="ti-state">{{ statusLabel[displayTaskStatus(child)] }}</span>
-                  </button>
-                </li>
-              </template>
-            </ul>
           </div>
-          <button v-if="g.items.length > g.limit" type="button" class="side-more" @click="sideLimit[g.key]=(sideLimit[g.key]||g.limit)+30">显示更多（{{ g.items.length - g.limit }}）</button>
-        </template>
+          <button v-if="g.overflow" type="button" class="side-more" :aria-expanded="g.showAll"
+            @click="toggleSideTasks(g)">{{ g.showAll ? '收起' : '展开显示' }}</button>
+          <p v-if="!g.groups.length" class="side-project-empty">暂无会话</p>
+        </div>
+      </section>
+      <div v-if="!sideProjects.length" class="side-empty">
+        <span v-if="projects.length">尚未选择项目</span>
+        <span v-else>还没有项目</span>
       </div>
-      <div v-if="!sideGroups.length" class="side-empty">{{ tq ? '没有匹配的任务' : (cur ? '这个项目还没有任务' : '还没有任务') }}</div>
     </nav>
 
     <div class="side-foot">
@@ -204,7 +247,7 @@
               <button type="button" class="source-menu-manage" @click="openProjectEditor(true,$refs.sourceMenu.firstElementChild)"><ic n="settings" :s="16"></ic>管理源文件夹</button>
             </div>
           </div>
-          <button v-if="curProject" class="btn ghost hide-m" @click="openSsh" title="管理共享 SSH 连接"><ic n="server" :s="14"></ic>SSH<span v-if="sshConnections.length" class="count">{{ sshConnections.length }}</span></button>
+          <button v-if="curProject" class="btn ghost" @click="openSsh()" aria-label="管理共享 SSH 连接" title="管理共享 SSH 连接"><ic n="server" :s="14"></ic><span class="hide-m">SSH</span><span v-if="sshConnections.length" class="count hide-m">{{ sshConnections.length }}</span></button>
           <div class="seg" role="group" aria-label="视图">
             <button :class="{on:view==='board'}" :aria-pressed="view==='board'" @click="view='board'" title="看板"><ic n="board" :s="13"></ic><span class="hide-m">看板</span></button>
             <button :class="{on:view==='list'}" :aria-pressed="view==='list'" @click="view='list'" title="列表"><ic n="list" :s="13"></ic><span class="hide-m">列表</span></button>
@@ -219,13 +262,13 @@
             @dragover="onDragOver($event,c)" @dragleave="onDragLeave($event,c)" @drop.prevent="onDrop(c)">
             <div class="col-h">
               <span class="col-icon"><ic :n="c.icon" :s="15"></ic></span><h2>{{ c.label }}</h2><span class="n">{{ columnTasks[c.key].length }}</span>
-              <button v-if="c.key==='todo'" class="add" aria-label="新建任务" title="新建任务（⌘N）" @click="newTask"><ic n="plus" :s="13"></ic></button>
+              <button v-if="c.key==='todo'" class="add" aria-label="新建任务" title="新建任务（⌘N）" @click="newTask()"><ic n="plus" :s="13"></ic></button>
             </div>
             <div class="col-body">
             <article v-for="t in colVisible(c)" :key="t.id" class="card" :class="{dragging:dragId===t.id, live:t.status==='running'}" @click="openTask(t.id)" tabindex="0" @keydown.enter="openTask(t.id)"
               :draggable="canDragTask(t)" @dragstart="onDragStart($event,t)" @dragend="dragId=null;dropCol=''">
               <div class="card-top">
-                <span class="eng"><ic :n="t.engine==='codex'?'terminal':'spark'" :s="12"></ic>{{ engLabel(t.engine) }}</span>
+                <cli-icon :engine="t.engine" :size="16"></cli-icon>
                 <span class="tid">#{{ t.id }}</span><span class="time" :title="fmtTime(t.updated_at)">
                   <span class="time-long">{{ ago(t.updated_at) }}</span><span class="time-short">{{ agoShort(t.updated_at) }}</span></span>
                 <button v-if="canDeleteTask(t)" type="button" class="card-del" @click.stop="delTask(t)" @keydown.enter.stop aria-label="删除任务" title="删除任务"><ic n="trash" :s="13"></ic></button>
@@ -272,7 +315,7 @@
                     <li v-for="t in doneHistory.slice(0, colLimit(c))" :key="t.id">
                       <button type="button" class="history-task" :class="{dragging:dragId===t.id}" :title="t.title+' · #'+t.id+' · '+fmtTime(t.updated_at)"
                         :draggable="canDragTask(t)" @dragstart="onDragStart($event,t)" @dragend="dragId=null;dropCol=''" @click="openTask(t.id)">
-                        <span class="history-title ell">{{ t.title }}</span>
+                        <span class="history-title"><cli-icon :engine="t.engine" :size="13"></cli-icon><span class="ell">{{ t.title }}</span></span>
                         <span class="history-meta"><span v-if="!cur" class="ell">{{ t.project }}</span><span v-if="isChildTask(t)">子会话</span><span class="history-time">{{ agoShort(t.updated_at) }}</span></span>
                       </button>
                     </li>
@@ -546,6 +589,32 @@
     </div>
     <p v-if="attachmentPanel.kind==='text' && attachmentPanel.truncated" class="attachment-preview-limit">显示文件开头的 256 KB</p>
   </section>
+
+  <dialog v-if="conversationSearchOpen" ref="conversationSearchDialog" class="conversation-search"
+    aria-label="搜索会话" @cancel.prevent="closeConversationSearch"
+    @keydown.esc.stop.prevent="closeConversationSearch" @click.self="closeConversationSearch">
+    <div class="conversation-search-bar">
+      <ic n="search" :s="18"></ic>
+      <input ref="conversationSearchInput" type="search" v-model="conversationQuery" aria-label="搜索会话"
+        placeholder="搜索标题、任务描述或项目"
+        @keydown.enter="!$event.isComposing && openConversationSearchResult(conversationSearchResults[0])"
+        @keydown.down.prevent="focusConversationResult(0)">
+      <button type="button" class="ibtn" @click="closeConversationSearch" aria-label="关闭搜索" title="关闭搜索（Esc）"><ic n="x" :s="16"></ic></button>
+    </div>
+    <div class="conversation-search-body">
+      <h2 v-if="conversationSearchResults.length" class="conversation-search-heading">{{ conversationQuery.trim() ? '搜索结果' : '最近会话' }}</h2>
+      <div ref="conversationResults">
+        <button v-for="(t,i) in conversationSearchResults" :key="t.id" type="button" class="pitem conversation-result"
+          @click="openConversationSearchResult(t)"
+          @keydown.down.prevent="focusConversationResult(i+1)" @keydown.up.prevent="focusConversationResult(i-1)">
+          <cli-icon :engine="t.engine" :size="16"></cli-icon>
+          <span class="name" :title="t.title">{{ t.title }}</span>
+          <span class="conversation-result-project ell" :title="t.project">{{ t.project }}</span>
+        </button>
+      </div>
+      <p v-if="!conversationSearchResults.length" class="side-empty">{{ conversationQuery.trim() ? '没有匹配的会话' : '还没有会话' }}</p>
+    </div>
+  </dialog>
 
   <dialog v-if="sourceEditor" ref="sourceDialog" class="source-dialog"
     :class="{'source-ssh':ssh.fromFolder,'source-picker':folderPicker && !ssh.fromFolder,'source-manager':!folderPicker && sourceEditor.manage}"
