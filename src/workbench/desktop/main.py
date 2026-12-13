@@ -84,7 +84,8 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     bridge = Bridge()
     window = webview.create_window(
-        APP_NAME, f"{server.url}/?wb_token={token}", js_api=bridge,
+        f"{APP_NAME} · 测试版 {__version__}" if args.debug else APP_NAME,
+        f"{server.url}/?wb_token={token}", js_api=bridge,
         width=1380, height=900, min_size=(960, 620), background_color="#F4F5F7", text_select=True)
     bridge._attach(window, server.url)
 
