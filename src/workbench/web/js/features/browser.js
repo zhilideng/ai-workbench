@@ -28,7 +28,7 @@ export default {
     setBrowserItem(b,item,fallback=''){
       this.stopBrowserView(b);
       const key=crypto.randomUUID();
-      Object.assign(b,{item,key,title:item.label,page:item.target,loading:true,
+      Object.assign(b,{item,key,zoom:100,title:item.label,page:item.target,loading:true,
         error:'',fallback,ready:false,back:false,forward:false});
       this.$nextTick(()=>this.startBrowserView(b,key));
     },

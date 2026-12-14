@@ -4,6 +4,7 @@ import os
 import time
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import HTTPCookieProcessor, build_opener, urlopen
 from uuid import uuid4
 
@@ -42,6 +43,22 @@ def test_review_reads_artifact_from_existing_reply_and_remembers_selection(clien
     current = client.get(url).json()
     assert current["artifacts"][0]["target"] == "https://example.com/books"
     assert current["run_id"] == revised
+
+
+@pytest.mark.parametrize("status,task_status", [("cancelled", "done"), ("cancelled", "cancelled"), ("error", "failed")])
+def test_reopen_previous_result_after_stopped_feedback(client, status, task_status):
+    task_id, original = _complete(client, "打开 https://example.org/demo")
+    stopped = RunRepo.enqueue(task_id, "调整布局", [])
+    RunRepo.finish(stopped, status, 1, 0, "", task_status=task_status)
+    url = f"/api/tasks/{task_id}/review"
+    data = client.get(url).json()
+    assert data["run_id"] == stopped
+    assert data["artifacts"][0]["target"] == "https://example.org/demo"
+    assert client.post(url + "/feedback", json={"run_id": original, "note": "加宽"}).status_code == 409
+    comment = ReviewCommentIn(scope="whole", note="加宽", target="https://example.org/demo")
+    assert "加宽" in review.feedback_message(task_id, stopped, [comment.model_dump()])[0]
+    RunRepo.enqueue(task_id, "新任务", [])
+    assert client.post(url + "/feedback", json={"run_id": stopped, "note": "加宽"}).status_code == 409
 
 
 def test_review_finds_published_link_and_recent_static_output(client, env):
@@ -170,7 +187,8 @@ def test_legacy_image_events_and_paths_outside_the_recorded_session(client, tmp_
 
 
 @pytest.mark.parametrize("name,kind", [("demo.html", "html"), ("报告.pdf", "pdf"), ("清单.csv", "text"),
-                                      ("图.svg", "image"), ("动画.mp4", "video"), ("演示.pptx", "file")])
+                                      ("图.svg", "image"), ("动画.mp4", "video"), ("演示.pptx", "document"),
+                                      ("照片.HEIC", "image"), ("样本.TIFF", "image"), ("压缩包.zip", "file")])
 def test_tool_reported_artifacts_do_not_depend_on_the_modification_time(client, env, name, kind):
     path = env.projects_root / "alpha" / name
     path.touch()
@@ -180,6 +198,58 @@ def test_tool_reported_artifacts_do_not_depend_on_the_modification_time(client, 
                                                            "changes": [{"kind": "add", "path": name}]}})
     artifacts = client.get(f"/api/tasks/{task_id}/review").json()["artifacts"]
     assert artifacts == [{"kind": kind, "label": name, "target": str(path)}]
+
+
+def test_review_lists_all_mixed_outputs_like_conversation(client, env):
+    root = env.projects_root / "alpha"
+    formats = "doc docx xls xlsx ppt pptx rtf odt".split()
+    images = "png jpg jpeg gif webp svg avif bmp ico heic heif tif tiff jp2 jxl icns".split()
+    names = [f"交付 {i}.{ext}" for i, ext in enumerate(formats + images)]
+    for name in names:
+        (root / name).touch()
+    task_id, run_id = _complete(client, "\n".join(f"[{name}](<{name}>)" for name in names))
+    result = client.get(f"/api/tasks/{task_id}/review").json()
+    assert result == review.get_run_artifacts(run_id)
+    assert [item["kind"] for item in result["artifacts"]] == ["document"] * len(formats) + ["image"] * len(images)
+
+
+def test_review_image_preview_converts_without_changing_original(client, env, tmp_path):
+    pytest.importorskip("Quartz")
+    root = env.projects_root / "alpha"
+    path = root / "示例.png"
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3McAAAAASUVORK5CYII=")
+    path.write_bytes(png)
+    task_id, _ = _complete(client, "已完成。")
+    url = f"/api/tasks/{task_id}/review/image"
+    result = client.get(url, params={"path": path.name})
+    assert result.status_code == 200 and result.content.startswith(b"\x89PNG")
+    assert path.read_bytes() == png
+    for name in ("损坏.tiff", "不是图片.docx", "矢量.svg"):
+        (root / name).write_bytes(b"broken")
+        assert client.get(url, params={"path": name}).status_code == 400
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(png)
+    assert client.get(url, params={"path": str(outside)}).status_code == 404
+
+
+def test_document_bridge_validates_task_and_file(client, env, tmp_path):
+    pytest.importorskip("Quartz")
+    from unittest.mock import Mock
+    from workbench.desktop.bridge import Bridge
+
+    task_id, _ = _complete(client, "已完成。")
+    root = env.projects_root / "alpha"
+    file = root / "交付.docx"
+    bridge = Bridge()
+    bridge._review = Mock()
+    bridge._review.place_document.return_value = {"ok": True}
+    rect = [0, 0, 640, 480]
+    for invalid in (tmp_path / "outside.doc", root / "文件.zip", file):
+        invalid.write_bytes(b"" if invalid == file else b"sample")
+        assert not bridge.place_review_document("doc", task_id, str(invalid), rect)["ok"]
+    file.write_bytes(b"sample")
+    assert bridge.place_review_document("doc", task_id, file.name, rect)["ok"]
+    bridge._review.place_document.assert_called_once_with("doc", file, rect)
 
 
 def test_review_recognizes_claude_write_and_sandbox_link(client, env):
@@ -317,7 +387,7 @@ def test_review_feedback_resumes_original_session(client, tmp_path, monkeypatch,
     assert "--append-system-prompt" not in args
     assert "展示运费" in args and "http://localhost:3000/shop" in args
     if location:
-        assert "http://localhost:3000/shop #delivery-note" in run["prompt"]
+        assert "成果：http://localhost:3000/shop\n「配送说明」：展示运费" in run["prompt"]
     assert client.post(url, json=body).status_code == 409
     find_bin.cache_clear()
 
@@ -346,34 +416,44 @@ def test_batch_feedback_maps_screenshots_and_queues_only_one_round(client, monke
     assert len(calls) == 1
     sent_task, message, attachments, session = calls[0]
     assert (sent_task, attachments, session) == (task_id, images, "original-session")
-    assert message == ("改成果（现状图）\n1. 定位 整体\n   改：统一页面的留白\n2. 定位 #buy · 图1\n"
-                       "   改：放大购买按钮\n3. 定位 #shipping · 图2\n   改：运费移到标题旁边")
+    assert message == ("接着改刚交付的成果。下列为「位置：改法」。\n整体：统一页面的留白\n"
+                       "「按钮」（图1）：放大购买按钮\n「运费」（图2）：运费移到标题旁边")
     assert len(RunRepo.of_task(task_id)) == 2
 
 
-def test_consecutive_feedback_uses_short_instruction_only_for_the_same_selection(client, env):
+def test_consecutive_feedback_identifies_file_and_visible_label(client, env):
     task_id, _ = _complete(client, "完成欢迎页。")
     root = env.projects_root / "alpha"
-    target = str(root / "welcome-page" / "dist" / "index.html")
     TaskRepo.update(task_id, workdir=str(root))
-    note = "改成圆形的按钮"
-    legacy = (f"【成果验收反馈】\n范围：局部\n标注编号：1\n成果：{target}\n页面：index.html\n"
-              "位置：开始探索 · #start\n截图：附件 1\n\n")
-    comment = ReviewCommentIn(scope="part", note=note, target=target, page="index.html", selector="#start", image="saved.png").model_dump()
-    for prior in (legacy + note, "改 welcome-page/dist/index.html #start（现状图）\n" + note):
-        run_id = RunRepo.enqueue(task_id, prior, [])
-        RunRepo.finish(run_id, "success", 0, 0, "已调整。", task_status="review")
+    run_id = RunRepo.enqueue(task_id, "改 welcome-page/dist/index.html #start（现状图）\n放大", [])
+    RunRepo.finish(run_id, "success", 0, 0, "已调整。", task_status="review")
+    for file in ("welcome-page/dist/index.html", "other/index.html"):
+        comment = ReviewCommentIn(scope="part", note="改成圆形的按钮", target=str(root / file), page="index.html",
+                                  selector="#start", location="开始探索", image="saved.png").model_dump()
         message, images = review.feedback_message(task_id, run_id, [comment])
-        assert message == "改#start（现状图）\n改成圆形的按钮"
-        assert len(message.removesuffix(note)) <= len(legacy) * .15
+        assert message == (f"接着改刚交付的成果。下列为「位置：改法」。\n成果：{file}\n"
+                           "「开始探索」（图1）：改成圆形的按钮")
         assert images == ["saved.png"]
-        another = {**comment, "target": str(root / "other" / "index.html")}
-        message, _ = review.feedback_message(task_id, run_id, [another])
-        assert message == "改 other/index.html #start（现状图）\n改成圆形的按钮"
 
-    TaskRepo.update(task_id, session_id="")
-    message, _ = review.feedback_message(task_id, run_id, [comment])
-    assert message == "改 welcome-page/dist/index.html #start（现状图）\n改成圆形的按钮"
+
+def test_feedback_decodes_only_page_and_keeps_different_artifacts_distinct(client, env):
+    task_id, run_id = _complete(client, "已交付。")
+    root = env.projects_root / "alpha"
+    TaskRepo.update(task_id, workdir=str(root))
+    name = "00 从这里开始.html"
+    selector = "main > p:nth-child(4)"
+    page = "http://127.0.0.1:57605/" + quote("详情页")
+    comments = [
+        ReviewCommentIn(scope="part", target=str(root / name), page=quote(name), selector=selector,
+                        location="预览和标注 · " + selector, image="title.png", note="加粗").model_dump(),
+        ReviewCommentIn(scope="part", target=page, page=page, selector="#add", location="增加一次",
+                        image="add.png", note="改为绿色").model_dump(),
+        ReviewCommentIn(target=str(root / "进度%20表.docx"), note="保留 100%").model_dump(),
+    ]
+    message, images = review.feedback_message(task_id, run_id, comments)
+    assert message == ("接着改刚交付的成果。下列为「位置：改法」。\n00 从这里开始.html 「预览和标注」（图1）：加粗\n"
+                       "http://127.0.0.1:57605/详情页 「增加一次」（图2）：改为绿色\n进度%20表.docx 整体：保留 100%")
+    assert images == ["title.png", "add.png"]
 
 
 def test_batch_feedback_shares_page_and_preserves_each_note(client):
@@ -382,11 +462,12 @@ def test_batch_feedback_shares_page_and_preserves_each_note(client):
     long_selector = "html > body > main:nth-child(3) > section:nth-child(2) > a:nth-child(4)"
     comments = [
         ReviewCommentIn(scope="part", page=page, target="https://example.com", selector="#buy", note="放大\n2. 保留原色").model_dump(),
-        ReviewCommentIn(scope="part", page=page, target="https://example.com", selector=long_selector, note="移到标题下方", image="attached.png").model_dump(),
+        ReviewCommentIn(scope="part", page=page, target="https://example.com", number=2, selector=long_selector,
+                        note="移到标题下方", image="attached.png").model_dump(),
     ]
     message, images = review.feedback_message(task_id, run_id, comments)
-    assert message == ("改 https://example.com/shop（现状图）\n1. 定位 #buy\n   改：放大\n   2. 保留原色\n"
-                       f"2. 定位 {long_selector} · 图1\n   改：移到标题下方")
+    assert message == ("接着改刚交付的成果。下列为「位置：改法」。\n成果：https://example.com/shop\n"
+                       "#buy：放大\n  2. 保留原色\n第2处标注（图1）：移到标题下方")
     assert images == ["attached.png"]
 
 
@@ -450,30 +531,31 @@ def test_frame_feedback_deduplicates_images_and_keeps_visible_box_numbers(client
     ]
     message, images = review.feedback_message(task_id, run_id, comments)
     assert message == (
-        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n成果：Demo.app\n"
+        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n"
         "图1的1号框：放大按钮\n图1的3号框：加深边框\n图2的4号框：加宽输入框"
     )
     assert images == ["first.png", "next.png"]
     single, images = review.feedback_message(task_id, run_id, [comments[1]])
     assert (single, images) == (
-        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n成果：Demo.app\n图1的3号框：加深边框",
+        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n图1的3号框：加深边框",
         ["first.png"],
     )
     with pytest.raises(BadRequest, match="局部标注缺少画面或框选编号"):
         review.feedback_message(task_id, run_id, [{**comments[0], "image": ""}])
 
 
-def test_frame_feedback_formats_overall_and_numbered_notes_consistently(client):
-    task_id, run_id = _complete(client, "应用已构建。")
+@pytest.mark.parametrize("target", ["原生操作验证.app", "00 从这里开始.html", "https://example.com/shop"])
+def test_frame_feedback_formats_overall_and_numbered_notes_consistently(client, target):
+    task_id, run_id = _complete(client, "成果已完成。")
     comments = [
-        ReviewCommentIn(target="原生操作验证.app", note="背景变成紫色").model_dump(),
-        ReviewCommentIn(scope="part", target="原生操作验证.app", annotated_frame=True, number=1,
+        ReviewCommentIn(target=target, note="背景变成紫色").model_dump(),
+        ReviewCommentIn(scope="part", target=target, annotated_frame=True, number=1,
                         image="window.png", note="变成点击增加计数").model_dump(),
-        ReviewCommentIn(scope="part", target="原生操作验证.app", annotated_frame=True, number=2,
+        ReviewCommentIn(scope="part", target=target, annotated_frame=True, number=2,
                         image="window.png", note="方框变成圆的").model_dump(),
     ]
     assert review.feedback_message(task_id, run_id, comments) == (
-        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n成果：原生操作验证.app\n"
+        "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n"
         "整体：背景变成紫色\n图1的1号框：变成点击增加计数\n图1的2号框：方框变成圆的",
         ["window.png"],
     )
@@ -483,14 +565,15 @@ def test_frame_feedback_formats_overall_and_numbered_notes_consistently(client):
     assert "整体：背景变成紫色" in message
 
 
-@pytest.mark.parametrize("reply,session,followup", [
+@pytest.mark.parametrize("reply,session,omit_target", [
     ("[打开应用](dist/Demo.app)", "original-session", True),
-    ("[打开新版](dist/Demo.app) [打开旧版](backup/Demo.app)", "original-session", False),
-    ("[打开旧版](backup/Demo.app)", "original-session", False),
+    ("[打开新版](dist/Demo.app) [打开旧版](backup/Demo.app)", "original-session", True),
+    ("[打开新版](dist/Demo.app) [打开旧版](backup/Demo.app)", "", False),
+    ("[打开旧版](backup/Demo.app)", "", False),
     ("[打开应用](dist/Demo.app)", "", True),
     ("长" * 4000 + "[打开应用](dist/Demo.app)", "", False),
 ])
-def test_frame_feedback_uses_context_only_for_the_latest_unambiguous_artifact(client, env, reply, session, followup):
+def test_frame_feedback_uses_original_context_and_adds_target_when_handoff_needs_it(client, env, reply, session, omit_target):
     root = env.projects_root / "alpha"
     target = root / "dist" / "Demo.app"
     for app in (target, root / "backup" / "Demo.app"):
@@ -506,7 +589,7 @@ def test_frame_feedback_uses_context_only_for_the_latest_unambiguous_artifact(cl
                         image="after.png", note="方框变成圆的").model_dump(),
     ]
     message, images = review.feedback_message(task_id, run_id, comments)
-    if followup:
+    if omit_target:
         assert message == ("接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。\n整体：背景变成紫色\n"
                            "图1的1号框：变成点击增加计数\n图2的3号框：方框变成圆的")
     else:
@@ -521,6 +604,7 @@ def test_frame_feedback_uses_context_only_for_the_latest_unambiguous_artifact(cl
 ])
 def test_frame_feedback_reuses_an_explicit_target_from_the_previous_request(client, prior):
     task_id, _ = _complete(client, "上一版已完成。")
+    TaskRepo.update(task_id, session_id="")
     run_id = RunRepo.enqueue(task_id, prior, [])
     RunRepo.finish(run_id, "success", 0, 0, "已调整。", task_status="review")
     comment = ReviewCommentIn(scope="part", target="Demo.app", annotated_frame=True, number=1,

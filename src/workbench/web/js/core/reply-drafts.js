@@ -32,7 +32,16 @@ export function loadDraft(id){
 }
 
 export function writeDraft(draft){
-  return transact('readwrite', store=>draft.text || draft.images.length ? store.put(draft) : store.delete(draft.id));
+  return transact('readwrite', store=>draft.resumeTrial || draft.text || draft.images.length ? store.put(draft) : store.delete(draft.id));
+}
+
+// 在同一事务中取出并删除，避免重启或重新载入后重复打开应用。
+export function takeDraft(id){
+  return transact('readwrite', store=>{
+    const request=store.get(id);
+    store.delete(id);
+    return request;
+  });
 }
 
 export function purgeDrafts(cutoff){

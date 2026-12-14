@@ -1,8 +1,9 @@
-"""用 macOS Quartz 将 PDF 页面渲染为侧边栏可显示的图片。"""
+"""用 macOS Quartz 为 PDF 页面和图片生成预览。"""
 from __future__ import annotations
 
 import math
 from pathlib import Path
+from threading import Lock
 
 from workbench.core.errors import BadRequest, NotFound
 
@@ -46,7 +47,6 @@ def pdf_page_sizes(path: Path) -> list[tuple[float, float]]:
 
 def render_pdf_page(path: Path, number: int, max_dimension: int = 1600) -> bytes:
     quartz, doc, count = _pdf(path)
-    from Foundation import NSMutableData
 
     if not 1 <= number <= count:
         raise NotFound("PDF 页面不存在")
@@ -71,10 +71,44 @@ def render_pdf_page(path: Path, number: int, max_dimension: int = 1600) -> bytes
     transform = quartz.CGPDFPageGetDrawingTransform(page, quartz.kCGPDFCropBox, frame, 0, True)
     quartz.CGContextConcatCTM(context, transform)
     quartz.CGContextDrawPDFPage(context, page)
-    image = quartz.CGBitmapContextCreateImage(context)
+    return _png(quartz, quartz.CGBitmapContextCreateImage(context))
+
+
+# PyObjC 首次解析同一 ImageIO 函数时可能并发出错。同时限制大图解码的峰值内存。
+_image_decode = Lock()
+
+
+def render_image(path: Path, max_dimension: int = 4096) -> bytes:
+    """用系统解码器读取首帧，应用照片方向，限制大图的预览尺寸。"""
+    with _image_decode:
+        return _render_image(path, max_dimension)
+
+
+def _render_image(path: Path, max_dimension: int) -> bytes:
+    try:
+        import Quartz
+        from Foundation import NSURL
+    except ImportError as exc:
+        raise BadRequest("当前系统无法转换图片") from exc
+    source = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
+    if not source or not Quartz.CGImageSourceGetCount(source):
+        raise BadRequest("无法读取图片")
+    image = Quartz.CGImageSourceCreateThumbnailAtIndex(source, 0, {
+        Quartz.kCGImageSourceCreateThumbnailFromImageAlways: True,
+        Quartz.kCGImageSourceCreateThumbnailWithTransform: True,
+        Quartz.kCGImageSourceThumbnailMaxPixelSize: max_dimension,
+    })
+    return _png(Quartz, image)
+
+
+def _png(quartz, image) -> bytes:
+    from Foundation import NSMutableData
+
+    if image is None:
+        raise BadRequest("无法解码图片")
     data = NSMutableData.alloc().init()
     destination = quartz.CGImageDestinationCreateWithData(data, "public.png", 1, None)
     quartz.CGImageDestinationAddImage(destination, image, None)
     if not quartz.CGImageDestinationFinalize(destination):
-        raise BadRequest("无法生成 PDF 页面预览")
+        raise BadRequest("无法生成预览图片")
     return bytes(data)

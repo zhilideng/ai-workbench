@@ -13,6 +13,15 @@ export function artifactFileUrl(taskId, item) {
   return `/api/tasks/${taskId}/file?path=${encodeURIComponent(item.target)}`;
 }
 
+// 只转换任务目录的位图。下载、外部打开以及 SVG 和生成图片仍使用原始地址。
+export function artifactImageUrl(src, fallback=false, size=4096) {
+  if (!/^\/api\/tasks\/\d+\/file\?path=/.test(src)) return src;
+  const path=new URLSearchParams(src.split('?')[1]).get('path');
+  if (!/\.(heic|heif|tiff?|jp2|jxl|icns)$/i.test(path)
+      && !(fallback && /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(path))) return src;
+  return src.replace('/file?', '/review/image?')+'&size='+size;
+}
+
 export function localFilePath(href) {
   if (!href || /^(https?:|mailto:|data:|blob:|#|\/api\/|\/\/)/i.test(href)) return '';
   const path=href.split(/[?#]/,1)[0].replace(/^(file:\/\/|sandbox:)/i,'');

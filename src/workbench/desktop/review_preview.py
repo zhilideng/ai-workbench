@@ -1,4 +1,4 @@
-"""将隔离的 WebKit 视图放到浏览器或成果验收窗口内。"""
+"""在浏览器和成果验收窗口内放置隔离的 WebKit 视图或系统文档预览。"""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import AppKit
 import Foundation
+import Quartz
 import WebKit
 from PyObjCTools import AppHelper
 
@@ -54,19 +55,6 @@ def on_main(action, timeout: int = 10) -> dict:
     return result
 
 
-def _snapshot_rect(bounds, selected: dict | None):
-    if selected is None:
-        return bounds
-    width, height = bounds.size
-    x = max(0, float(selected["x"]) - 8)
-    y = max(0, float(selected["y"]) - 8)
-    right = min(width, float(selected["x"]) + float(selected["width"]) + 8)
-    bottom = min(height, float(selected["y"]) + float(selected["height"]) + 8)
-    if right <= x or bottom <= y:
-        return None
-    return AppKit.NSMakeRect(x, y, right - x, bottom - y)
-
-
 class _ReviewDelegate(Foundation.NSObject):
     def webView_decidePolicyForNavigationAction_decisionHandler_(self, view, action, decision):
         url = str(action.request().URL().absoluteString())
@@ -91,7 +79,6 @@ class _ReviewDelegate(Foundation.NSObject):
 
     def webView_didStartProvisionalNavigation_(self, view, navigation):
         self.preview.loaded = False
-        self.preview.marks = []
         self.preview.notify("loading")
 
     def webView_didFinishNavigation_(self, view, navigation):
@@ -117,9 +104,10 @@ class _ReviewDelegate(Foundation.NSObject):
         body = message.body()
         if not isinstance(body, (dict, Foundation.NSDictionary)):
             return
-        if body.get("type") == "selection" and preview.annotating:
-            preview.notify("selection", label=str(body.get("label", ""))[:100],
-                           selector=str(body.get("selector", ""))[:1000])
+        if body.get("type") == "region" and preview.annotating:
+            region = body.get("region")
+            if isinstance(region, (dict, Foundation.NSDictionary)):
+                preview.notify("region", region=dict(region))
         if body.get("type") == "escape":
             preview.notify("escape")
         if body.get("type") == "location" and preview.browser:
@@ -131,13 +119,13 @@ class ReviewPreview:
         self.window = window
         self.app_port = urlsplit(address).port
         self.browser = browser
+        self.document = self.document_scroll = None
         self.view = self.delegate = self.world = None
         self.key = self.url = ""
         self.site = None
         self.local_path = None
         self.interactive_app = False
         self.loaded = self.annotating = False
-        self.marks = []
 
     def allows(self, url: str) -> bool:
         try:
@@ -176,6 +164,39 @@ class ReviewPreview:
         y = top if view.isFlipped() else area.height - top - height
         return AppKit.NSMakeRect(left, y, width, height)
 
+    @staticmethod
+    def _mount(host, child, frame):
+        host.addSubview_positioned_relativeTo_(child, AppKit.NSWindowAbove, None)
+        # pywebview 的 WebKitHost 添加子视图时会翻转纵坐标。挂载后按实际预览区定位，
+        # 避免首次显示或同尺寸切换时没有后续 resize 事件来纠正位置。
+        child.setFrame_(frame)
+
+    def place_document(self, key: str, path: Path, rect: list[float]) -> dict:
+        def place_view():
+            host = self.window.native.contentView()
+            frame = self._frame(host, rect)
+            if self.document and self.key == key and self.local_path == path:
+                self.document_scroll.setFrame_(frame)
+                self.document.setFrameSize_(frame.size)
+                return
+            self._close()
+            self.document = Quartz.QLPreviewView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, *frame.size))
+            if self.document is None:
+                return _message("无法启动系统快速查看，请在系统中打开文档")
+            self.key, self.local_path = key, path
+            # 快速查看没有统一的缩放接口，限制在独立的滚动区内放大。
+            scroll = self.document_scroll = AppKit.NSScrollView.alloc().initWithFrame_(frame)
+            scroll.setHasVerticalScroller_(True)
+            scroll.setHasHorizontalScroller_(True)
+            scroll.setAutohidesScrollers_(True)
+            scroll.setMinMagnification_(0.5)
+            scroll.setMaxMagnification_(4)
+            scroll.setDocumentView_(self.document)
+            self._mount(host, scroll, frame)
+            self.document.setPreviewItem_(Foundation.NSURL.fileURLWithPath_(str(path)))
+
+        return on_main(place_view)
+
     def place(self, key: str, url: str, rect: list[float], local_path: Path | None = None, *,
               visible: bool = True, interactive_app: bool = False) -> dict:
         def place_view():
@@ -211,7 +232,7 @@ class ReviewPreview:
             self.view = WebKit.WKWebView.alloc().initWithFrame_configuration_(frame, config)
             self.view.setNavigationDelegate_(self.delegate)
             self.view.setHidden_(not visible)
-            host.addSubview_positioned_relativeTo_(self.view, AppKit.NSWindowAbove, None)
+            self._mount(host, self.view, frame)
             self.view.loadRequest_(Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(address)))
 
         return on_main(place_view)
@@ -219,17 +240,27 @@ class ReviewPreview:
     def set_page_mode(self) -> None:
         if not self.browser and self.view and self.loaded:
             flag = "true" if self.annotating else "false"
-            marks = json.dumps(self.marks, ensure_ascii=True)
             self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler_(
-                f"window.workbenchReview?.mode({flag},{marks},{json.dumps(self.interactive_app)})", None, self.world, None)
+                f"window.workbenchReview?.mode({flag},{json.dumps(self.interactive_app)})", None, self.world, None)
 
-    def mode(self, key: str, enabled: bool, marks: list[dict]) -> dict:
+    def mode(self, key: str, enabled: bool) -> dict:
         def set_mode():
             if key == self.key:
                 self.annotating = bool(enabled)
-                self.marks = marks if self.annotating else []
                 self.set_page_mode()
         return on_main(set_mode)
+
+    def zoom(self, key: str, scale: float) -> dict:
+        def update():
+            if key != self.key or not 0.5 <= scale <= 4:
+                return _message("预览已切换或缩放比例无效")
+            if self.document_scroll:
+                self.document_scroll.setMagnification_(scale)
+            elif self.view:
+                self.view.setPageZoom_(scale)
+            else:
+                return _message("请等待预览加载完成")
+        return on_main(update)
 
     def reload(self, key: str) -> dict:
         def load():
@@ -256,13 +287,14 @@ class ReviewPreview:
                 self.view.setHidden_(not visible)
         return on_main(update)
 
-    def capture(self, key: str, selector: str = "", page: str = "") -> dict:
+    def capture(self, key: str, page: str = "") -> dict:
         done = Event()
         result = {}
 
         def finish(image, error):
             try:
-                if image and not error:
+                if (image and not error and not done.is_set() and key == self.key
+                        and self.view and self.loaded and (not page or page == self.page())):
                     bitmap = AppKit.NSBitmapImageRep.imageRepWithData_(image.TIFFRepresentation())
                     result["png"] = bytes(bitmap.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {}))
             except Exception:
@@ -270,28 +302,15 @@ class ReviewPreview:
             finally:
                 done.set()
 
-        def snapshot(bounds, error):
-            if (done.is_set() or key != self.key or not self.view or error
-                    or (page and page != self.page()) or (selector and bounds is None)):
+        def start():
+            if done.is_set() or key != self.key or not self.view or not self.loaded or (page and page != self.page()):
                 done.set()
                 return
-            rect = _snapshot_rect(self.view.bounds(), bounds)
-            if rect is None:
-                done.set()
-                return
+            rect = self.view.bounds()
             config = WebKit.WKSnapshotConfiguration.alloc().init()
             config.setRect_(rect)
-            config.setSnapshotWidth_(min(1400, int(rect.size.width * 2)))
+            config.setSnapshotWidth_(min(2560, int(rect.size.width * 2)))
             self.view.takeSnapshotWithConfiguration_completionHandler_(config, finish)
-
-        def start():
-            if key != self.key or not self.view or not self.loaded or (page and page != self.page()):
-                done.set()
-            elif selector:
-                self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler_(
-                    f"window.workbenchReview?.rect({json.dumps(selector, ensure_ascii=True)})", None, self.world, snapshot)
-            else:
-                snapshot(None, None)
 
         AppHelper.callAfter(start)
         if not done.wait(8) or "png" not in result:
@@ -306,6 +325,10 @@ class ReviewPreview:
         return on_main(lambda: self._close() if key is None or key == self.key else None)
 
     def _close(self) -> None:
+        if self.document:
+            self.document.close()
+            self.document_scroll.removeFromSuperview()
+            self.document = self.document_scroll = None
         if self.view:
             self.view.setNavigationDelegate_(None)
             self.view.configuration().userContentController().removeScriptMessageHandlerForName_contentWorld_(
@@ -320,4 +343,3 @@ class ReviewPreview:
         self.site = self.local_path = None
         self.interactive_app = False
         self.loaded = self.annotating = False
-        self.marks = []

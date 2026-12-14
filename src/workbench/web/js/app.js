@@ -16,6 +16,7 @@ import preview from './features/preview.js';
 import projects from './features/projects.js';
 import quota from './features/quota.js';
 import review from './features/review.js';
+import {mountTrialPanel} from './features/trial-panel.js';
 import sidebar from './features/sidebar.js';
 import ssh from './features/ssh.js';
 import tasks from './features/tasks.js';
@@ -113,7 +114,10 @@ const app = Vue.createApp({
     setInterval(()=>this.loadQuota(false), 5*60*1000);
     setInterval(async()=>{ try{ this.projects = await apiq('/api/projects'); }catch(e){} }, 30000);
     setInterval(()=>{ if (!document.hidden) this.loadSshConnections(); }, 15000);
-    nativeReady().then(v=>{ this.native=v; });
+    nativeReady().then(v=>{
+      this.native=v;
+      if (v) this.resumeTrialAfterPermission().catch(()=>{});
+    });
     // 窗口重新获得焦点：补一次预热（常驻进程 / 预建会话空闲 15 分钟会关闭；已准备好时后端什么也不做）
     window.addEventListener('focus', ()=>this.prewarmDraft());
     document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) this.prewarmDraft(); });
@@ -154,14 +158,19 @@ const app = Vue.createApp({
   },
 });
 for (const [name, c] of Object.entries(COMPONENTS)) app.component(name, c);
-const vm = app.mount('#app');
+if (location.search==='?trial-panel') mountTrialPanel();
+else mountWorkbench();
 
-// 给原生菜单和通知调用（desktop/main.py）
-window.wb = {
-  openTask: id => vm.openTask(id),
-  newTask: () => vm.newTask(),
-  switchProject: () => vm.switchProject(),
-  chooseProjectsRoot: () => vm.chooseProjectsRoot(),
-  reviewEvent: event => vm.reviewEvent(event),
-  browserEvent: event => vm.browserEvent(event),
-};
+function mountWorkbench(){
+  const vm = app.mount('#app');
+
+  // 给原生菜单和通知调用（desktop/main.py）
+  window.wb = {
+    openTask: id => vm.openTask(id),
+    newTask: () => vm.newTask(),
+    switchProject: () => vm.switchProject(),
+    chooseProjectsRoot: () => vm.chooseProjectsRoot(),
+    reviewEvent: event => vm.reviewEvent(event),
+    browserEvent: event => vm.browserEvent(event),
+  };
+}

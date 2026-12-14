@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, Response
 from workbench.api.deps import get_runner
 from workbench.api.schemas import ApprovalIn, PrewarmIn, ReviewFeedbackIn, ReviewTargetIn, RunIn, TaskIn, TaskPatch
 from workbench.core.attachments import image_type
-from workbench.core.errors import NotFound
+from workbench.core.errors import BadRequest, NotFound
 from workbench.services import attachment_preview, review, tasks
 from workbench.services.runner import Runner
 
@@ -90,6 +90,15 @@ def review_image(task_id: int, run_id: int, image_id: int):
         data, media = inline
         return Response(data, media_type=media, headers=FILE_HEADERS)
     raise NotFound("这张成果图片已无法读取")
+
+
+@router.get("/{task_id}/review/image")
+def preview_image(task_id: int, path: str, size: int = Query(4096, ge=128, le=4096)):
+    file = tasks.resolve_file(task_id, path)
+    if review.artifact(str(file))["kind"] != "image" or file.suffix.lower() == ".svg":
+        raise BadRequest("请选择位图文件")
+    png = attachment_preview.render_image(file, size)
+    return Response(png, media_type="image/png", headers=FILE_HEADERS)
 
 
 @router.get("/{task_id}/review/pdf")

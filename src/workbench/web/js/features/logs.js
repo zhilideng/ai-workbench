@@ -1,7 +1,7 @@
 // 运行日志：增量拉取事件，把 Claude / Codex 的事件流转成对话视图
 import {api, apiq} from '../core/api.js';
 import {toolDetail, toolSummary} from '../core/tools.js';
-import {artifactFileUrl, findArtifactLink, localFilePath, relPath} from '../core/paths.js';
+import {artifactFileUrl, artifactImageUrl, findArtifactLink, localFilePath, relPath} from '../core/paths.js';
 
 export default {
   data(){ return {
@@ -223,7 +223,12 @@ export default {
       const fileUrl=item=>artifactFileUrl(this.sel.id,item);
       tpl.content.querySelectorAll('img[src]').forEach(el=>{
         const href=el.getAttribute('src'), item=findArtifactLink(this.sel,artifacts,href), path=localFilePath(href);
-        if (item?.kind==='image' || path) el.setAttribute('src',fileUrl(item?.kind==='image' ? item : {target:path}));
+        el.removeAttribute('data-wb-original');
+        if (item?.kind==='image' || path){
+          const original=fileUrl(item?.kind==='image' ? item : {target:path});
+          el.setAttribute('data-wb-original',original);
+          el.setAttribute('src',artifactImageUrl(original));
+        }
         el.setAttribute('title','点击预览');
       });
       tpl.content.querySelectorAll('a[href]').forEach(el=>{

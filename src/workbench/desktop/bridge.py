@@ -2,20 +2,72 @@
 业务数据仍然走 HTTP API。"""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from typing import Optional
 
+import Quartz
 import webview
 
 from workbench.core.attachments import file_name
 from workbench.core.errors import WorkbenchError
 from workbench.core.settings import get_settings
-from workbench.desktop.review_preview import ReviewPreview
+from workbench.desktop.review_preview import ReviewPreview, on_main
 from workbench.desktop.review_trial import ReviewTrial
 from workbench.services import review, tasks, uploads
+
+
+class _TrialPanelAPI:
+    """试用窗口仅负责展示和编辑，截图原件、标注和提交仍由主窗口持有。"""
+
+    def __init__(self, bridge, key):
+        self._bridge = bridge
+        self._key = key
+        self._ready = Event()
+
+    def panel_ready(self):
+        self._ready.set()
+
+    def place_trial_capture(self, key, rect):
+        return self._bridge.place_trial_capture(key, rect)
+
+    def compact_review_trial(self, key, compact):
+        return self._bridge.compact_review_trial(key, compact)
+
+    def capture_review_screen(self, key="", changes=None):
+        if self._bridge._trial.key != self._key or (key and key != self._key):
+            return {"ok": False, "error": "试用已结束"}
+        if changes is not None and not self._bridge.screen_capture_allowed():
+            # 系统可能在授权时立即退出工作台。先等主窗口提交草稿，再让截图工具触发授权。
+            done = Event()
+            saved = False
+
+            def completed(value):
+                nonlocal saved
+                saved = value is True
+                done.set()
+
+            event = json.dumps({"type": "trialRestart", "key": self._key, "changes": changes})
+            self._bridge._window.evaluate_js(f"window.wb.reviewEvent({event})", callback=completed)
+            if not done.wait(8) or not saved:
+                return {"ok": False, "error": "重启前未能保存修改意见，请返回预览后重试"}
+            if self._bridge._trial.key != self._key:
+                return {"ok": False, "error": "试用已结束"}
+        return self._bridge.capture_review_screen(key)
+
+    def finish_trial(self, changes: dict):
+        def notify():
+            if self._bridge._trial.key != self._key:
+                return
+            event = json.dumps({"type": "trialEnd", "key": self._key, "changes": changes})
+            self._bridge._window.native.contentView().evaluateJavaScript_completionHandler_(
+                f"window.wb?.reviewEvent({event})", None)
+
+        return on_main(notify)
 
 
 class Bridge:
@@ -29,7 +81,8 @@ class Bridge:
         self._window = window
         self._review = ReviewPreview(window, address)
         self._browser = ReviewPreview(window, address, browser=True)
-        self._trial = ReviewTrial(window)
+        self._address = address
+        self._trial = ReviewTrial(None)
 
     def _close_previews(self) -> None:
         if self._trial:
@@ -44,6 +97,19 @@ class Bridge:
 
     def place_review_html(self, key: str, task_id: int, path: str, rect: list[float]) -> dict:
         return self._place_html(self._review, key, task_id, path, rect)
+
+    def place_review_document(self, key: str, task_id: int, path: str, rect: list[float]) -> dict:
+        try:
+            file = tasks.resolve_file(task_id, path)
+            if review.artifact(str(file))["kind"] != "document":
+                return {"ok": False, "error": "请选择支持预览的文档"}
+            if not file.stat().st_size:
+                return {"ok": False, "error": "文档内容为空"}
+        except WorkbenchError as e:
+            return {"ok": False, "error": e.message}
+        except OSError:
+            return {"ok": False, "error": "无法读取文档，请检查文件是否可用"}
+        return self._review.place_document(key, file, rect)
 
     def place_review_app(self, key: str, task_id: int, path: str, rect: list[float]) -> dict:
         try:
@@ -78,14 +144,17 @@ class Bridge:
     def close_browser(self, key: str) -> dict:
         return self._browser.close(key)
 
-    def review_web_mode(self, key: str, enabled: bool, marks: list[dict] | None = None) -> dict:
-        return self._review.mode(key, enabled, marks or [])
+    def review_web_mode(self, key: str, enabled: bool) -> dict:
+        return self._review.mode(key, enabled)
 
     def reload_review_web(self, key: str) -> dict:
         return self._review.reload(key)
 
-    def capture_review_web(self, key: str, selector: str = "", page: str = "") -> dict:
-        return self._review.capture(key, selector, page)
+    def zoom_preview(self, key: str, scale: float, browser: bool) -> dict:
+        return (self._browser if browser else self._review).zoom(key, scale)
+
+    def capture_review_web(self, key: str, page: str = "") -> dict:
+        return self._review.capture(key, page)
 
     def close_review_web(self, key: str) -> dict:
         return self._review.close(key)
@@ -99,18 +168,64 @@ class Bridge:
             return {"ok": False, "error": "无法打开这个应用"}
         return {"ok": True}
 
-    def start_review_trial(self, key: str, task_id: int, path: str) -> dict:
+    def start_review_trial(self, key: str, task_id: int, path: str, context: dict) -> dict:
         try:
             app = tasks.resolve_file(task_id, path, application=True)
-            return self._trial.start(key, app)
         except WorkbenchError as e:
             return {"ok": False, "error": e.message}
 
+        if self._trial.window is not None:
+            return {"ok": False, "error": "请先返回当前试用的预览"}
+        api = _TrialPanelAPI(self, key)
+        panel = webview.create_window("修改意见 · " + app.name, self._address + "/?trial-panel",
+                                      js_api=api, hidden=True, text_select=True,
+                                      width=360, height=560, min_size=(248, 126))
+        trial = self._trial = ReviewTrial(panel)
+
+        def closing():
+            # 红色关闭键与返回按钮都先取回已输入的意见，不触发主窗口的退出流程。
+            if trial.window is panel and trial.key == key:
+                panel.native.contentView().evaluateJavaScript_completionHandler_("window.wb?.closePanel()", None)
+                return False
+            return True
+
+        panel.events.closing += closing
+        initialized = False
+        try:
+            # WebKit 加载完成时，Vue 可能还未挂载面板，等面板自身确认就绪。
+            if not api._ready.wait(10) or trial.window is None:
+                return {"ok": False, "error": "修改面板加载超时，请重新试用"}
+            result = trial.start(key, app)
+            if not result["ok"]:
+                return result
+            state = json.dumps({**context, "trial": key, "compact": result["compact"]})
+            if not panel.evaluate_js(f"window.wb.openPanel({state})"):
+                return {"ok": False, "error": "修改面板初始化失败，请重新试用"}
+            shown = trial.show(key)
+            initialized = shown["ok"]
+            return {**result, "detached": True} if initialized else shown
+        finally:
+            if not initialized:
+                trial.close()
+
+    def focus_review_trial(self, key: str):
+        if self._trial.key == key and self._trial.window:
+            self._trial.window.show()
+
     def close_review_trial(self, key: str) -> dict:
-        return self._trial.close(key)
+        result = self._trial.close(key)
+        if result["ok"] and not self._trial.window:
+            self._window.show()
+        return result
 
     def compact_review_trial(self, key: str, compact: bool) -> dict:
         return self._trial.compact(key, compact)
+
+    def place_trial_capture(self, key: str, rect: list[float]) -> dict:
+        return self._trial.place_capture(key, rect)
+
+    def screen_capture_allowed(self) -> bool:
+        return bool(Quartz.CGPreflightScreenCaptureAccess())
 
     def capture_review_screen(self, key: str = "") -> dict:
         """试用时只截取目标应用的窗口。手动截取由用户在系统界面选定范围。"""

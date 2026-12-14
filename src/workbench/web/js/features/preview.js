@@ -1,6 +1,7 @@
 // 附件的侧边预览，以及图片的放大视图。
 import {apiq} from '../core/api.js';
 import {attachmentUrl, isPdfAttachment, readAttachmentText} from '../core/attachment-view.js';
+import {artifactImageUrl} from '../core/paths.js';
 
 const TEXT_LIMIT=256*1024;
 
@@ -75,11 +76,17 @@ export default {
       let name=img.getAttribute('alt')||'image';
       if (img.closest('.bubble-imgs')) return this.previewImage(src,name);
       try{ const p=new URL(src, location.href).searchParams.get('path'); name=(p||new URL(src, location.href).pathname).split('/').pop()||name; }catch(_){}
-      this.previewImage(src, name, {alt:img.getAttribute('alt')||''});
+      this.previewImage(img.getAttribute('data-wb-original') || src, name, {alt:img.getAttribute('alt')||''});
     },
     previewImage(src, name, {alt=name,kind='image'}={}){
-      this.pv={src, alt, name, kind, s:1, x:0, y:0, fit:1, drag:false};
+      this.pv={src, display:artifactImageUrl(src), alt, name, kind, s:1, x:0, y:0, fit:1, drag:false};
       this.$nextTick(()=>this.$refs.pvClose?.focus());
+    },
+    pvFailed(event){
+      if (!this.pv || event.currentTarget!==this.$refs.pvImg) return;
+      const fallback=artifactImageUrl(this.pv.src,true);
+      if (fallback!==this.pv.display) this.pv.display=fallback;
+      else this.pv.failed=true;
     },
     pvLoaded(){ const im=this.$refs.pvImg; if (im && im.naturalWidth) this.pv.fit = (im.clientWidth - 24) / im.naturalWidth; },
     pvZoom(f, cx, cy){

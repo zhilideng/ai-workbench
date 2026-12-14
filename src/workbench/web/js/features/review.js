@@ -1,19 +1,31 @@
 // 待验收成果、局部标注及原会话反馈。
 import {apiq, upload} from '../core/api.js';
 import {call, isNative} from '../core/native.js';
+import PreviewZoom from '../components/preview-zoom.js';
 import {readAttachmentText} from '../core/attachment-view.js';
-import {artifactFileUrl} from '../core/paths.js';
+import {artifactFileUrl, artifactImageUrl} from '../core/paths.js';
+import {DRAFT_MAX_AGE, loadDraft, takeDraft, writeDraft} from '../core/reply-drafts.js';
 
 const reviewUrl = task => '/api/tasks/'+task.id+'/review';
 const targetKey = () => crypto.randomUUID();
 const localArtifact = (task, item) => artifactFileUrl(task.id,item);
 const errorText = (error, fallback) => error?.message || fallback;
 const isReviewWeb = item => ['web','html'].includes(item?.kind);
-const usesReviewWeb = r => isReviewWeb(r?.item) || (!!r?.item?.app_preview && !r.screenshot);
-const canEditRun = (task,outputs) => !!outputs?.run_id && !task.agent_id && ['review','done'].includes(task.status)
-  && task.runs?.at(-1)?.id===outputs.run_id;
+const hasReviewPage = item => isReviewWeb(item) || !!item?.app_preview;
+const noteSource = r => ({target:r.item?.target || '',page:r.page || '',label:r.item?.label || ''});
+const usesReviewWeb = r => !r?.screenshot && hasReviewPage(r?.item);
+const usesNativeView = r => usesReviewWeb(r) || r?.item?.kind==='document';
+const stopped = run => ['cancelled','error','interrupted'].includes(run?.status);
+const canReview = task => !!task && !task.agent_id && !task.parent_task_id && (
+  ['review','done'].includes(task.status) || (['cancelled','failed'].includes(task.status)
+    && stopped(task.runs?.at(-1)) && task.runs.some(run=>run.status==='success')));
+const canEditRun = (task,outputs) => !!outputs?.run_id && canReview(task)
+  && (task.runs?.at(-1)?.id===outputs.run_id || (stopped(task.runs?.at(-1))
+    && task.runs.findLast(run=>run.status==='success')?.id===outputs.run_id));
 const TEXT_LIMIT = 256*1024;
 const MAX_MARKS = 20;
+const TRIAL_RESTART='trial-restart';
+const RESTART_MAX_AGE=15*60*1000;
 
 function webBackups(data,item){
   if (item?.kind!=='web') return [];
@@ -40,6 +52,17 @@ function reviewCanvas(image,maxSide){
   canvas.height=Math.max(1,Math.round(height*scale));
   canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
   return canvas;
+}
+
+async function trialThumbnail(frame){
+  if (!frame.source.startsWith('blob:')) return frame.source;
+  // 恢复草稿后的 blob URL 只能在创建它的 WebView 内使用。
+  if (frame.thumbnail) return frame.thumbnail;
+  const image=new Image();
+  image.src=frame.source;
+  await image.decode();
+  frame.thumbnail=reviewCanvas(image,128).toDataURL('image/png');
+  return frame.thumbnail;
 }
 
 function encodeReviewCanvas(canvas){
@@ -82,8 +105,10 @@ function drawReviewBoxes(canvas,marks){
 }
 
 export default {
+  components:{PreviewZoom},
   data(){ return {review:null}; },
   computed:{
+    canReviewConversation(){ return canReview(this.sel); },
     reviewChoices(){
       const {data,item}=this.review;
       const items=data?.artifacts || [];
@@ -95,7 +120,7 @@ export default {
     },
     reviewImageSource(){
       const r=this.review;
-      return r?.screenshot?.url || (r?.item?.kind==='image' ? this.reviewSource : '');
+      return r?.screenshot?.url || (r?.item?.kind==='image' ? artifactImageUrl(this.reviewSource,r.convertImage) : '');
     },
     currentReviewFrame(){
       const r=this.review, frame=r?.imageFrame;
@@ -103,31 +128,44 @@ export default {
     },
     reviewImage(){ return this.currentReviewFrame?.url || this.reviewImageSource; },
     reviewWeb(){ return usesReviewWeb(this.review); },
+    reviewZoomable(){
+      const r=this.review;
+      return !!(r && !r.trial && !r.loadError && (this.reviewImage || r.filePreview
+        || (this.native && this.reviewNativeView) || r.item?.kind==='video'));
+    },
+    reviewNativeView(){ return usesNativeView(this.review); },
     reviewNativeApp(){
       const r=this.review;
-      return this.native && r?.item?.kind==='app' && !r.readOnly && (!this.reviewWeb || !!r.loadError);
+      return this.native && r?.item?.kind==='app' && !r.readOnly
+        && (!r.item.app_preview || !!r.loadError || (!!r.screenshot && !r.imageFrame?.page));
     },
     reviewAppStart(){
       const r=this.review;
       return this.reviewNativeApp && !r.trial && (!r.screenshot || !!r.loadError);
     },
+    reviewQuickStart(){ return this.reviewAppStart && this.reviewChoices.length===1; },
     reviewLocked(){
       const r=this.review;
       return !!(r?.busy || r?.capturing || r?.opening);
     },
-    canSelectReviewPart(){ return !!(this.review?.ready && (this.reviewWeb || this.reviewImage)); },
+    trialCaptureKey(){ return this.review?.more ? '' : this.review?.trial || ''; },
+    canSelectReviewPart(){ return !!(this.review?.ready && ((this.native && this.reviewWeb) || this.reviewImage)); },
     reviewImageMarks(){
       const frame=this.currentReviewFrame;
       return frame ? this.review.marks.filter(mark=>mark.frame===frame) : [];
     },
     reviewFrames(){ return [...new Set(this.review?.marks.map(mark=>mark.frame).filter(Boolean))]; },
-    reviewAppFrames(){
-      if (!this.reviewNativeApp) return [];
+    reviewResultFrames(){
+      if (!this.reviewNativeApp && !hasReviewPage(this.review?.item)) return [];
       const r=this.review;
       return [...new Set(r.marks.filter(mark=>mark.frame && mark.target===r.item.target).map(mark=>mark.frame))];
     },
     reviewPendingNotes(){
       return this.review?.marks.filter(mark=>!mark.note.trim()).length || 0;
+    },
+    reviewNoteElsewhere(){
+      const r=this.review, source=r?.noteSource;
+      return !!(source && (source.target!==r.item?.target || source.page!==(r.page || '')));
     },
     reviewNoteCount(){
       const r=this.review;
@@ -135,10 +173,44 @@ export default {
     },
     canSendReview(){
       const r=this.review;
-      return !!(r?.feedback && !r.readOnly && r.data && !this.reviewLocked && !r.anchor && this.reviewNoteCount && !this.reviewPendingNotes);
+      return !!(r?.feedback && !r.readOnly && r.data && !this.reviewLocked && !r.anchor && !r.reselect && this.reviewNoteCount && !this.reviewPendingNotes);
+    },
+  },
+  watch:{
+    trialCaptureKey:{
+      flush:'post',
+      handler(key,previous,onCleanup){
+        if (!key) return;
+        // 试用窗口失焦前由原生按钮响应。菜单展开时移除，避免挡住菜单项。
+        const button=this.$refs.trialCapture;
+        if (!button) return;
+        const place=()=>{
+          this._trialPlacement=(this._trialPlacement || Promise.resolve()).then(()=>{
+            if (this.review?.trial!==key) return;
+            const {x,y,width,height}=button.getBoundingClientRect();
+            return call('place_trial_capture',key,this.trialCaptureKey===key ? [x,y,width,height] : []);
+          }).catch(()=>{}); // 旧版桌面仍可直接点网页按钮
+        };
+        const observer=new ResizeObserver(place);
+        observer.observe(button);
+        observer.observe(this.$refs.reviewDialog);
+        onCleanup(()=>{ observer.disconnect(); place(); });
+      },
     },
   },
   methods:{
+    trackReviewNote(value){
+      const r=this.review;
+      if (!value.trim()) r.noteSource=null;
+      else if (!r.noteSource) r.noteSource=noteSource(r);
+    },
+    canReviewEarlierRun(run){
+      return this.canReviewConversation && run.status==='success' && run.id!==this.sel.runs.at(-1)?.id
+        && !!this.runArtifacts[run.id]?.artifacts.length;
+    },
+    editEarlierRun(run,event){
+      if (this.canReviewEarlierRun(run)) return this.openReview(this.sel,event,this.runArtifacts[run.id]);
+    },
     canTryNativeArtifact(runId,item){
       return item.kind==='app' && !item.app_preview && this.native && canEditRun(this.sel,this.runArtifacts[runId]);
     },
@@ -156,18 +228,55 @@ export default {
         await this.openReview(task,{currentTarget:trigger},data,item);
       }
     },
-    artifactViewUrl(item){ return localArtifact(this.sel,item); },
+    artifactViewUrl(item){ return artifactImageUrl(localArtifact(this.sel,item),false,480); },
+    artifactThumbnailFailed(event,item){
+      const image=event.currentTarget;
+      if (!this.sel || !image.isConnected) return;
+      const fallback=artifactImageUrl(localArtifact(this.sel,item),true,480);
+      if (image.getAttribute('src')!==fallback) image.setAttribute('src',fallback);
+      else image.classList.add('unavailable');
+    },
     artifactPdfThumbnail(item){
       return reviewUrl(this.sel)+'/pdf/1?size=240&path='+encodeURIComponent(item.target);
     },
     artifactKind(item){
-      return {web:'网页',html:'本地网页',app:'应用',pdf:'PDF',text:'文本',video:'视频',audio:'音频'}[item.kind]
+      return {web:'网页',html:'本地网页',app:'应用',image:'图片',pdf:'PDF',text:'文本',video:'视频',audio:'音频'}[item.kind]
         || item.target.match(/\.([^.\/]+)$/)?.[1].toUpperCase() || '文件';
     },
-    async openReview(task,event,outputs=null,initial=null,tryApp=false){
+    reviewIcon(item){
+      return {app:'laptop',html:'globe',web:'globe',image:'image',video:'play'}[item.kind] || 'file';
+    },
+    toggleReviewChoices(){
+      const r=this.review;
+      r.more=false;
+      r.choosing=!r.choosing;
+      if (r.choosing) this.$nextTick(()=>this.$refs.resultOptions?.querySelector('[aria-checked=true]')?.focus());
+      else this.$refs.resultPickerButton?.focus();
+    },
+    moveReviewChoice(step){
+      const menu=this.$refs.resultOptions;
+      if (!menu) return this.toggleReviewChoices();
+      const options=Array.from(menu.children);
+      const index=options.indexOf(document.activeElement);
+      options[(index+step+options.length)%options.length]?.focus();
+    },
+    pickReviewChoice(item){
+      this.review.choosing=false;
+      this.$refs.resultPickerButton?.focus();
+      if (item.target!==this.review.item.target){
+        this.review.feedback=!this.review.readOnly;
+        this.setReviewItem(item);
+      }
+    },
+    async openReview(task,event,outputs=null,initial=null,tryApp=false,restart=null){
+      if (this._trialReview) return call('focus_review_trial',this._trialReview.trial);
       if (this.review) return;
-      const readOnly=!!outputs && !canEditRun(task,outputs);
+      // 只有明确点了历史轮次下的「修改成果」才允许编辑更早的成果。
+      const earlier=outputs && !initial && task===this.sel && canReview(task)
+        && task.runs.some(run=>run.id===outputs.run_id && run.status==='success');
+      const readOnly=!!outputs && !earlier && !canEditRun(task,outputs);
       this.review={task, trigger:event?.currentTarget, data:null, item:null, loading:true,
+        baseRunId:outputs ? task.runs?.at(-1)?.id : null, reselect:null, draftURLs:[],
         key:'', error:'', loadError:'', fallback:'', failed:[], timer:0, auto:false, webBackups:null,
         note:'', marks:[], nextNumber:1, focusedMark:null, imageFrame:null, markRevision:0, mode:'whole', feedback:!readOnly, readOnly, busy:false, ready:false,
         page:'', screenshot:null, anchor:null, region:null, capturing:false, opening:false, trial:'', compact:false, more:false, filePreview:null};
@@ -178,25 +287,44 @@ export default {
       this.$refs.reviewDialog.showModal();
       this.$refs.reviewTitle.focus();
       try{
-        r.data=outputs || await apiq(reviewUrl(task));
+        r.data=outputs || await apiq(reviewUrl(task),{signal:AbortSignal.timeout?.(20000)});
         if (this.review!==r) return;
+        if (restart){
+          const item=r.data.artifacts.find(a=>a.kind==='app' && a.target===restart.target);
+          if (!item || readOnly) return this.closeReview();
+          this.setReviewItem(item);
+          r.note=restart.text;
+          r.noteSource=restart.noteSource;
+          if (restart.marks.length) this.restoreReviewDraft(restart,r.data.run_id);
+          if (this.reviewNativeApp) await this.startReviewTrial();
+          return;
+        }
+        const last=task.runs?.at(-1);
+        if (!initial && !readOnly && stopped(last) && (r.baseRunId || r.data.run_id)===last.id){
+          const draft=await loadDraft('review:'+task.id).catch(()=>null);
+          if (this.review!==r) return;
+          if (this.restoreReviewDraft(draft,last.id)) return;
+        }
         this.setReviewItem(initial || r.data.artifacts[0] || null,true);
         // 只有明确点击「试用应用」才运行程序。普通链接和自动发现的成果只展示预览入口。
         if (tryApp && initial && this.reviewNativeApp) await this.startReviewTrial();
       }catch(error){
-        r.loadError=errorText(error,'读取成果失败');
+        r.loadError=error.name==='TimeoutError' ? '读取成果超时' : errorText(error,'读取成果失败');
       }finally{ r.loading=false; }
     },
     dismissReviewMenu(event){
       const r=this.review;
       if (!r) return;
-      if (r.more) r.more=false;
+      if (r.choosing) r.choosing=false;
+      else if (r.more) r.more=false;
       else if (event.target===event.currentTarget && !r.trial) this.closeReview();
     },
     cancelReview(){
       const r=this.review;
       if (this.reviewLocked) return;
-      if (r.more){ r.more=false; this.$refs.reviewMore?.focus(); }
+      if (r.choosing) this.toggleReviewChoices();
+      else if (r.more){ r.more=false; this.$refs.reviewMore?.focus(); }
+      else if (r.reselect) this.cancelReselect();
       else if (r.trial) this.returnToReview();
       else this.closeReview();
     },
@@ -206,6 +334,7 @@ export default {
       if (r.trial && !await this.returnToReview()) return;
       this.stopReviewWeb(r);
       this.clearReviewFrame(r);
+      r.draftURLs?.forEach(url=>URL.revokeObjectURL(url));
       this.$refs.reviewDialog?.close();
       this.review=null;
       this.$nextTick(()=>r.trigger?.isConnected && r.trigger.focus());
@@ -218,18 +347,36 @@ export default {
       if (!fallback) r.failed=[];
       if (item?.kind==='web') r.webBackups=webBackups(r.data,item);
       else if (!fallback) r.webBackups=null;
-      Object.assign(r,{item,key:targetKey(), auto, fallback, error:'', loadError:'', ready:false,
-        page:item?.kind==='web' ? item.target : '', filePreview:null,
-        region:null, anchor:null, screenshot:null,more:false});
+      Object.assign(r,{item,key:targetKey(), zoom:100, pan:null, auto, fallback, error:'', loadError:'', ready:false,
+        page:item?.kind==='web' ? item.target : '', filePreview:null,convertImage:false,
+        region:null, anchor:null, screenshot:null,more:false,choosing:false});
       if (this.reviewNativeApp) r.feedback=true;
-      if (this.reviewWeb && isNative()) this.$nextTick(()=>this.startReviewWeb(r));
+      if (!this.reviewWeb && !this.reviewImage && !r.marks?.length) r.mode='whole';
+      const key=r.key;
+      if (this.reviewNativeView || item?.kind==='image') this.$nextTick(()=>{
+        if (this.review!==r || r.key!==key || r.ready || r.loadError) return;
+        if (item.kind==='image') this.watchReviewLoad(r);
+        else if (isNative()) this.startReviewWeb(r);
+      });
       if (['text','pdf'].includes(item?.kind)) this.loadReviewFile(r);
+    },
+    watchReviewLoad(r){
+      const key=r.key;
+      clearTimeout(r.timer);
+      r.timer=setTimeout(()=>{
+        if (this.review===r && r.key===key && !r.ready) this.failReviewItem(r,'预览加载超时');
+      },20000);
+    },
+    async retryReview(){
+      const r=this.review;
+      if (r.item) return this.setReviewItem(r.item,false);
+      await this.closeReview();
+      if (!this.review) return this.openReview(r.task,{currentTarget:r.trigger});
     },
     failReviewItem(r,error){
       if (this.review!==r || r.loadError) return;
       if (r.item) r.failed.push(r.item.target);
-      const alternatives=r.webBackups ?? r.data?.artifacts ?? [];
-      const next=r.auto && r.item?.kind!=='app' && alternatives.find(item=>!r.failed.includes(item.target));
+      const next=r.auto && r.webBackups?.find(item=>!r.failed.includes(item.target));
       if (next){
         this.setReviewItem(next,true,r.fallback || error);
         return;
@@ -240,21 +387,29 @@ export default {
     },
     async loadReviewFile(r){
       const key=r.key, {item}=r;
+      const controller=this._reviewRequest=new AbortController();
+      this.watchReviewLoad(r);
       try{
         let content;
         if (item.kind==='pdf'){
           const url=reviewUrl(r.task)+'/pdf', query='?path='+encodeURIComponent(item.target);
-          const {page_sizes}=await apiq(url+query);
+          const {page_sizes}=await apiq(url+query,{signal:controller.signal});
           content={pages:page_sizes.map(([width,height],index)=>({ratio:`${width} / ${height}`,src:`${url}/${index+1}${query}`}))};
         }else{
-          const response=await fetch(localArtifact(r.task,item),{headers:{Range:`bytes=0-${TEXT_LIMIT}`}});
+          const response=await fetch(localArtifact(r.task,item),{headers:{Range:`bytes=0-${TEXT_LIMIT}`},signal:controller.signal});
           if (!response.ok) throw new Error('无法读取文件');
           content=await readAttachmentText(await response.blob(),TEXT_LIMIT);
           if (!content) throw new Error('无法在这里显示这个文件');
         }
-        if (this.review===r && key===r.key) r.filePreview=content;
+        if (this.review===r && key===r.key && !r.loadError){
+          clearTimeout(r.timer);
+          r.filePreview=content;
+          r.ready=true;
+        }
       }catch(error){
-        if (this.review===r && key===r.key) this.failReviewItem(r,errorText(error,'无法读取文件'));
+        if (this.review===r && key===r.key && !controller.signal.aborted) this.failReviewItem(r,errorText(error,'无法读取文件'));
+      }finally{
+        if (this._reviewRequest===controller) this._reviewRequest=null;
       }
     },
     startReviewWeb(r){
@@ -262,27 +417,32 @@ export default {
       if (this.review!==r || !stage || r.loadError) return;
       const {key,item}=r;
       const args=item.kind==='web' ? ['place_review_web',key,item.target]
-        : [item.kind==='app' ? 'place_review_app' : 'place_review_html',key,r.task.id,item.target];
-      const loadError=item.kind==='app' ? '无法内嵌试用此应用' : '无法打开网页预览';
-      r.timer=setTimeout(()=>{
-        if (this.review===r && r.key===key && !r.ready) this.failReviewItem(r,'预览加载超时');
-      },14000);
+        : ['place_review_'+item.kind,key,r.task.id,item.target];
+      const loadError=item.kind==='app' ? '无法内嵌试用此应用' : item.kind==='document' ? '无法打开文档预览' : '无法打开网页预览';
+      this.watchReviewLoad(r);
       const place=async()=>{
         if (this.review!==r || r.key!==key || r.loadError || !stage.isConnected) return;
         const {x,y,width,height}=stage.getBoundingClientRect();
         if (!width || !height) return;
         try{
           const result=await call(...args,[x,y,width,height]);
-          if (this.review===r && r.key===key && !result?.ok) this.failReviewItem(r,result?.error || loadError);
+          if (this.review!==r || r.key!==key || r.loadError) return;
+          if (!result?.ok) this.failReviewItem(r,result?.error || loadError);
+          else if (item.kind==='document'){
+            // 系统接管后由快速查看异步显示文档，保留重新载入与外部打开入口。
+            clearTimeout(r.timer);
+            r.ready=true;
+          }
         }catch(error){
           if (this.review===r && r.key===key) this.failReviewItem(r,errorText(error,loadError));
         }
       };
+      let pending=false;
       const schedule=()=>{
-        if (stage.pendingPlacement) return;
-        stage.pendingPlacement=true;
+        if (pending) return;
+        pending=true;
         this._reviewPlacement=(this._reviewPlacement || Promise.resolve()).then(async()=>{
-          stage.pendingPlacement=false;
+          pending=false;
           await place();
         });
       };
@@ -292,47 +452,82 @@ export default {
     },
     stopReviewWeb(r){
       clearTimeout(r.timer);
+      this._reviewRequest?.abort();
+      this._reviewRequest=null;
       this._reviewResize?.disconnect();
       this._reviewResize=null;
-      if (usesReviewWeb(r) && isNative()){
+      if (usesNativeView(r) && isNative()){
         const key=r.key;
         this._reviewPlacement=(this._reviewPlacement || Promise.resolve()).then(()=>call('close_review_web',key)).catch(()=>{});
       }
     },
     reviewEvent(event){
       const r=this.review;
+      if (event.type==='trialRestart') return this.saveTrialRestart(event);
+      if (event.type==='trialEnd') return this.finishReviewTrial(event);
+      if (event.type==='trialCapture'){
+        if (event.key && event.key===this.trialCaptureKey) this.captureReviewApp();
+        return;
+      }
       if (!r || event.key!==r.key || r.loadError) return;
-      const previousPage=r.page;
       if (event.url) r.page=event.url;
       if (event.type==='escape'){ this.closeReview(); return; }
       if (event.type==='loading'){
         r.ready=false;
+        this.watchReviewLoad(r);
       }else if (event.type==='ready'){
         clearTimeout(r.timer);
         r.ready=true;
         r.auto=false;
-        this.syncReviewMarks();
+        this.syncReviewMode();
       }else if (event.type==='error'){
         this.failReviewItem(r,event.error);
-      }else if (event.type==='selection' && r.mode==='part' && r.feedback && !r.busy){
-        this.addReviewMark({label:event.label,selector:event.selector,location:event.label+' · '+event.selector});
-        if (previousPage!==r.page) this.syncReviewMarks();
+      }else if (event.type==='region' && this.reviewWeb && r.mode==='part' && r.feedback && r.ready){
+        return this.addReviewWebRegion(event.region);
       }
     },
-    syncReviewMarks(){
+    syncReviewMode(){
       const r=this.review;
       if (!r || !this.reviewWeb || !isNative()) return;
       const key=r.key, revision=++r.markRevision;
       this._reviewModes=(this._reviewModes || Promise.resolve()).then(async()=>{
         if (this.review!==r || r.key!==key || revision!==r.markRevision || !r.ready) return;
-        const selected=r.marks.filter(mark=>mark.selector && mark.target===r.item.target && mark.page===r.page);
-        await call('review_web_mode',key,r.feedback && r.mode==='part',
-          selected.map(({selector,number})=>({selector,number})));
+        await call('review_web_mode',key,r.feedback && r.mode==='part');
       }).catch(()=>{});
+    },
+    async addReviewWebRegion(region){
+      const r=this.review;
+      if (this.reviewLocked || !region) return;
+      const {x,y,w,h}=region;
+      if (![x,y,w,h].every(value=>Number.isFinite(value) && value>=0 && value<=1)
+          || !w || !h || x+w>1.000001 || y+h>1.000001) return;
+      if (r.marks.length>=MAX_MARKS){ r.error='每次最多提交 20 处局部标注'; return; }
+
+      const {key,page}=r;
+      r.capturing=true;
+      r.error='';
+      try{
+        const result=await call('capture_review_web',key,page);
+        if (!result?.ok || !result.url) throw new Error(result?.error || '无法截取当前网页');
+        const response=await fetch(result.url);
+        if (!response.ok) throw new Error('无法读取网页截图');
+        const bitmap=await response.blob();
+        if (this.review!==r || r.key!==key || r.page!==page) return;
+        const frame={key:targetKey(),source:result.url,screenshot:result,bitmap:Promise.resolve(bitmap),page};
+        this.addReviewMark({label:'截图局部',region,frame});
+      }catch(error){
+        if (this.review===r && r.key===key) r.error=errorText(error,'无法截取当前网页');
+      }finally{ r.capturing=false; }
+    },
+    returnToReviewWeb(){
+      const r=this.review;
+      if (!hasReviewPage(r.item) || !r.screenshot || this.reviewLocked) return;
+      r.mode='part';
+      this.setReviewItem(r.item,false);
     },
     async reloadReviewWeb(){
       const r=this.review;
-      if (r.loadError){ this.setReviewItem(r.item); return; }
+      if (r.loadError || r.item.kind==='document'){ this.setReviewItem(r.item,false); return; }
       r.error='';
       try{
         const result=await call('reload_review_web',r.key);
@@ -341,16 +536,17 @@ export default {
     },
     toggleReviewFeedback(){
       const r=this.review;
+      this.cancelReselect();
       r.feedback=!r.feedback;
-      this.syncReviewMarks();
+      this.syncReviewMode();
       if (r.feedback && r.mode==='whole') this.$nextTick(()=>this.$refs.reviewNote?.focus());
     },
     setReviewMode(mode){
       const r=this.review;
-      if (r.busy) return;
+      if (this.reviewLocked) return;
       r.mode=mode;
-      Object.assign(r,{anchor:null,region:null});
-      this.syncReviewMarks();
+      this.cancelReselect();
+      this.syncReviewMode();
     },
     async chooseReviewTarget(){
       const r=this.review;
@@ -360,7 +556,7 @@ export default {
       try{
         const path=await call('choose_review_file',r.task.workdir || r.task.source_path || '');
         if (!path) return;
-        r.data=await apiq(reviewUrl(r.task)+'/target',{method:'PUT',body:{run_id:r.data.run_id,target:path}});
+        r.data=await apiq(reviewUrl(r.task)+'/target',{method:'PUT',body:{run_id:r.baseRunId || r.data.run_id,target:path}});
         if (this.review!==r) return;
         this.setReviewItem(r.data.artifacts[0]);
       }catch(error){r.error=errorText(error,'无法打开选中的成果');}
@@ -393,19 +589,104 @@ export default {
     async startReviewTrial(){
       const r=this.review;
       if (this.reviewLocked || !this.reviewNativeApp || r.trial) return;
+      this.cancelReselect();
       r.opening=true;
       r.error='';
       const key=targetKey();
       try{
-        const result=await call('start_review_trial',key,r.task.id,r.item.target);
+        const frames=this.reviewFrames;
+        const previews=new Map(await Promise.all(frames.map(async(frame,index)=>[
+          frame,{index,source:await trialThumbnail(frame)},
+        ])));
+        if (this.review!==r) return;
+        const marks=r.marks.map(({number,label,note,frame,target})=>({
+          number,label,note,target,frame:previews.get(frame),
+        }));
+        const result=await call('start_review_trial',key,r.task.id,r.item.target,{
+          note:r.note,noteSource:r.noteSource,marks,item:{kind:'app',target:r.item.target},
+          data:{run_id:r.data.run_id},task:{id:r.task.id,session_id:!!r.task.session_id},
+        });
         if (!result?.ok) throw new Error(result?.error || '无法启动试用');
         if (this.review!==r){
           await call('close_review_trial',key);
           return;
         }
         Object.assign(r,{trial:key,compact:!!result.compact,feedback:true,anchor:null,region:null,more:false});
+        if (result.detached){
+          this._trialReview=r;
+          this.$refs.reviewDialog.close();
+          this.review=null;
+        }
       }catch(error){ r.error=errorText(error,'无法启动试用'); }
       finally{ r.opening=false; }
+    },
+    applyTrialChanges(r,{marks,note,noteSource}){
+      const notes=new Map(marks.map(m=>[m.number,m.note]));
+      r.note=note;
+      r.noteSource=noteSource;
+      r.marks=r.marks.filter(m=>notes.has(m.number));
+      for (const mark of r.marks) mark.note=notes.get(mark.number);
+    },
+    async saveTrialRestart({key,changes}){
+      const r=this._trialReview;
+      if (!r || r.trial!==key || r.opening) return false;
+      this.applyTrialChanges(r,changes);
+      const frames=[...new Set(r.marks.map(m=>m.frame).filter(Boolean))];
+      // 将底图字节保存在事务中，避免重启后依赖 WebKit 的临时 Blob 文件。
+      const images=await Promise.all(frames.map(async frame=>(await frame.bitmap)?.arrayBuffer()));
+      const marks=await Promise.all(r.marks.map(async m=>({
+        number:m.number,note:m.note,target:m.target,page:m.page,label:m.label,selector:m.selector,
+        location:m.location,region:m.region && {...m.region},index:frames.indexOf(m.frame),
+        screenshot:await m.screenshot,
+      })));
+      if (images.some(image=>!image) || this._trialReview!==r || r.trial!==key) return false;
+      r.restartPending=true;
+      await writeDraft({id:TRIAL_RESTART,resumeTrial:true,updatedAt:Date.now(),taskId:r.task.id,
+        runId:r.data.run_id,latest:r.baseRunId || r.data.run_id,target:r.item.target,text:r.note,
+        noteSource:r.noteSource && {...r.noteSource},images,marks});
+      return true;
+    },
+    async resumeTrial(draft){
+      if (!draft?.resumeTrial || Date.now()-draft.updatedAt>RESTART_MAX_AGE || this.review || this.sel) return;
+      if (!await call('screen_capture_allowed') || this.review || this.sel) return;
+      await this.openTask(draft.taskId,{selectProject:true});
+      const task=this.sel;
+      if (task?.id!==draft.taskId || !canReview(task) || task.runs.at(-1)?.id!==draft.latest) return;
+      const data=draft.runId===draft.latest ? await apiq(reviewUrl(task)) : this.runArtifacts[draft.runId];
+      if (this.sel!==task || data?.run_id!==draft.runId || !data.artifacts.some(a=>a.kind==='app' && a.target===draft.target)) return;
+      await this.openReview(task,null,data,null,false,draft);
+    },
+    async resumeTrialAfterPermission(){
+      const draft=await takeDraft(TRIAL_RESTART);
+      if (draft) await this.resumeTrial(draft);
+    },
+    async finishReviewTrial({key,changes}){
+      const r=this._trialReview;
+      if (!r || r.trial!==key || r.opening) return;
+      r.opening=true;
+      const {action,number,result}=changes;
+      this.applyTrialChanges(r,changes);
+      if (r.restartPending){
+        await takeDraft(TRIAL_RESTART).catch(()=>{});
+        r.restartPending=false;
+      }
+      try{
+        await call('close_review_trial',key);
+      }finally{
+        Object.assign(r,{trial:'',compact:false,opening:false});
+        this._trialReview=null;
+        this.review=r;
+      }
+      if (action==='close' && !this.reviewNoteCount) return this.closeReview();
+      if (action==='capture') this.useReviewScreenshot(r,result);
+      await this.$nextTick();
+      await this.syncBrowserVisibility().catch(()=>{});
+      this.$refs.reviewDialog.showModal();
+      this.$refs.reviewTitle.focus();
+      if (action==='send') return this.sendReview();
+      const mark=r.marks.find(m=>m.number===number);
+      if (mark && action==='reselect') return this.reselectReviewMark(mark);
+      if (mark && action==='frame') return this.showReviewFrame(mark.frame,number);
     },
     async compactReviewTrial(compact,focusNote=false){
       const r=this.review;
@@ -439,16 +720,17 @@ export default {
       }catch(error){ r.error=errorText(error,'无法恢复预览窗口'); return false; }
       finally{ r.opening=false; }
     },
+    requestReviewCapture(key){ return call('capture_review_screen',key); },
     async captureReviewApp(manual=false){
       const r=this.review;
       if (this.reviewLocked) return;
       r.capturing=true;
       r.error='';
       try{
-        const result=await call('capture_review_screen',manual ? '' : r.trial);
+        const result=await this.requestReviewCapture(manual ? '' : r.trial);
         if (result?.cancelled) return;
         if (!result?.ok) throw new Error(result?.error || '无法截取应用');
-        if (await this.returnToReview()) this.useReviewScreenshot(r,result);
+        await this.receiveReviewScreenshot(result);
       }catch(error){
         if (r.compact) await this.compactReviewTrial(false);
         r.error=errorText(error,'无法截取应用');
@@ -463,22 +745,27 @@ export default {
       r.error='';
       try{
         const result=await upload(file,true);
-        if (await this.returnToReview()) this.useReviewScreenshot(r,result);
+        await this.receiveReviewScreenshot(result);
       }
       catch(error){r.error=errorText(error,'读取截图失败');}
       finally{r.capturing=false;}
+    },
+    async receiveReviewScreenshot(result){
+      const r=this.review;
+      if (await this.returnToReview()) this.useReviewScreenshot(r,result);
     },
     useReviewScreenshot(r,result,frame=null){
       if (this.review!==r) return;
       this.stopReviewWeb(r);
       this.clearReviewFrame(r);
-      Object.assign(r,{key:frame?.key || targetKey(),screenshot:result,imageFrame:frame,
-        page:'',region:null,anchor:null,ready:false,error:'',loadError:''});
+      Object.assign(r,{key:frame?.key || targetKey(),zoom:100,pan:null,screenshot:result,imageFrame:frame,
+        page:frame?.page || '',region:null,anchor:null,ready:false,error:'',loadError:''});
       if (!r.readOnly) Object.assign(r,{feedback:true,mode:'part'});
     },
     async showReviewFrame(frame,number){
       const r=this.review;
-      if (this.reviewLocked || !this.reviewAppFrames.includes(frame) || !await this.returnToReview()) return;
+      if (this.reviewLocked || !this.reviewResultFrames.includes(frame) || !await this.returnToReview()) return;
+      this.cancelReselect();
       if (this.currentReviewFrame===frame) r.mode='part';
       else this.useReviewScreenshot(r,frame.screenshot,frame);
       if (number) this.focusReviewMark(number);
@@ -491,6 +778,7 @@ export default {
       });
     },
     clearReviewFrame(r){
+      r.reselect=null;
       if (r.imageFrame?.url){
         URL.revokeObjectURL(r.imageFrame.url);
         r.imageFrame.url='';
@@ -512,29 +800,95 @@ export default {
     reviewRegionStyle(box){
       return {left:box.x*100+'%',top:box.y*100+'%',width:box.w*100+'%',height:box.h*100+'%'};
     },
-    addReviewMark({label,selector='',region=null,location}){
-      const r=this.review, target=r.item?.target || '', page=r.page, key=r.key;
-      if (selector && r.marks.some(mark=>mark.selector===selector && mark.target===target && mark.page===page)) return;
+    reviewImageFailed(event){
+      const r=this.review;
+      if (!r || event.currentTarget!==this.$refs.reviewImage) return;
+      if (!r.screenshot && !r.convertImage && artifactImageUrl(this.reviewSource,true)!==this.reviewImageSource){
+        r.convertImage=true;
+        this.watchReviewLoad(r);
+        return;
+      }
+      this.failReviewItem(r,'无法显示图片，请检查文件是否完整或当前系统是否支持该格式');
+    },
+    reviewImageLoaded(event){
+      const image=event.currentTarget;
+      if (!this.review || image.isConnected===false || (this.$refs && image!==this.$refs.reviewImage)) return;
+      clearTimeout(this.review.timer);
+      const {naturalWidth:width,naturalHeight:height}=image;
+      if (!width || !height) return this.reviewImageFailed(event);
+      // 用完整图像的宽高比计算适应尺寸，框选层随图像一起缩放。
+      image.style.width=`calc(min(${width}px, 100cqw, 100cqh * ${width/height}) * var(--preview-scale))`;
+      image.style.aspectRatio=`${width} / ${height}`;
+      this.review.ready=true;
+    },
+    zoomReview(value,event){
+      const r=this.review, stage=this.$refs.reviewStage;
+      if (!r || r.anchor || r.busy || r.zoom===value) return;
+      const old=r.zoom;
+      r.zoom=value;
+      if (!stage) return;
+      const bounds=stage.getBoundingClientRect();
+      const x=event ? event.clientX-bounds.left : stage.clientWidth/2;
+      const y=event ? event.clientY-bounds.top : stage.clientHeight/2;
+      const img=this.$refs.reviewImage;
+      const before=img?.getBoundingClientRect();
+      const sx=stage.scrollLeft+x, sy=stage.scrollTop+y;
+      this.$nextTick(()=>{
+        if (this.review!==r || r.zoom!==value || stage!==this.$refs.reviewStage) return;
+        if (before?.width && before.height){
+          const after=img.getBoundingClientRect();
+          stage.scrollLeft+=after.left-bounds.left+(x+bounds.left-before.left)*after.width/before.width-x;
+          stage.scrollTop+=after.top-bounds.top+(y+bounds.top-before.top)*after.height/before.height-y;
+        }else{
+          stage.scrollLeft=sx*value/old-x;
+          stage.scrollTop=sy*value/old-y;
+        }
+      });
+    },
+    reviewWheel(event){
+      if (!event.deltaY || (!event.ctrlKey && !event.metaKey && !this.reviewImage)) return;
+      event.preventDefault();
+      const rate=event.ctrlKey ? .01 : .002;
+      const zoom=Math.round(this.review.zoom*Math.exp(-event.deltaY*rate));
+      this.zoomReview(Math.max(50,Math.min(400,zoom)),event);
+    },
+    cancelReselect(){
+      Object.assign(this.review,{reselect:null,anchor:null,region:null});
+    },
+    async reselectReviewMark(mark){
+      const r=this.review;
+      if (this.reviewLocked || !mark.frame || !r.marks.includes(mark)) return;
+      if (r.reselect===mark.number){ this.cancelReselect(); return; }
+      if (r.trial || this.currentReviewFrame!==mark.frame) await this.showReviewFrame(mark.frame);
+      if (this.review!==r || r.trial || this.currentReviewFrame!==mark.frame) return;
+      Object.assign(r,{reselect:mark.number,mode:'part',anchor:null,region:null,error:''});
+    },
+    addReviewMark({label,region,location,frame=this.currentReviewFrame}){
+      const r=this.review;
+      if (!frame || !region) return;
       if (r.marks.length>=MAX_MARKS){ r.error='每次最多提交 20 处局部标注'; return; }
-      const frame=region ? this.currentReviewFrame : null;
-      if (region && !frame) return;
       const number=r.nextNumber++;
-      const screenshot=selector ? this.captureReviewWeb(key,selector,page).catch(()=> '') : null;
-      r.marks.push({label,selector,region,frame,location,target,page,number,note:'',screenshot});
-      this.syncReviewMarks();
-      if (region) this.focusReviewMark(number);
-      else this.$nextTick(()=>this.$refs.reviewMarks?.lastElementChild?.scrollIntoView({block:'nearest'}));
+      r.marks.push({label,region,frame,location,target:r.item?.target || '',page:r.page,number,note:''});
+      this.focusReviewMark(number);
     },
     removeReviewMark(number){
       const r=this.review;
       if (r.busy) return;
+      if (r.reselect===number) this.cancelReselect();
       r.error='';
       r.marks=r.marks.filter(mark=>mark.number!==number);
-      this.syncReviewMarks();
     },
     startReviewRegion(event){
       const r=this.review;
-      if (!r.feedback || r.mode!=='part' || r.busy || event.button!==0) return;
+      if (r.busy || event.button!==0) return;
+      if (!r.feedback || r.mode!=='part'){
+        const stage=this.$refs.reviewStage;
+        if (stage && r.zoom>100){
+          event.currentTarget.setPointerCapture(event.pointerId);
+          r.pan={x:event.clientX+stage.scrollLeft,y:event.clientY+stage.scrollTop};
+        }
+        return;
+      }
       try{
         if (!this.currentReviewFrame && !this.freezeReviewFrame(event.currentTarget)) return;
       }catch(error){
@@ -548,10 +902,12 @@ export default {
     },
     moveReviewRegion(event){
       const r=this.review;
+      if (r.pan) this.$refs.reviewStage.scrollTo(r.pan.x-event.clientX,r.pan.y-event.clientY);
       if (r.anchor) r.region=imageRegion(r.anchor,imagePoint(event));
     },
     endReviewRegion(event){
       const r=this.review;
+      r.pan=null;
       if (!r.anchor) return;
       this.moveReviewRegion(event);
       const {width,height}=event.currentTarget.getBoundingClientRect();
@@ -559,11 +915,16 @@ export default {
       Object.assign(r,{anchor:null,region:null});
       if (region.w*width<4 || region.h*height<4 || event.type==='pointercancel') return;
       const location=[region.x,region.y,region.w,region.h].map(v=>Math.round(v*100)+'%').join(',')+'（左上宽高）';
+      if (r.reselect){
+        const mark=this.reviewImageMarks.find(m=>m.number===r.reselect);
+        this.cancelReselect();
+        if (mark){
+          Object.assign(mark,{region,location});
+          this.focusReviewMark(mark.number);
+        }
+        return;
+      }
       this.addReviewMark({label:'截图局部',location,region});
-    },
-    async captureReviewWeb(key,selector='',page=''){
-      const result=await call('capture_review_web',key,selector,page);
-      return result?.ok ? result.path : '';
     },
     async reviewImageAttachment(){
       if (this.review?.screenshot?.path) return this.review.screenshot.path;
@@ -590,12 +951,48 @@ export default {
     },
     async reviewWholeImage(attachments){
       const r=this.review;
-      // 应用的整体意见不绑定回看中的某一帧，已标注的图按框选顺序各发送一次。
-      if (this.reviewNativeApp && (r.trial || this.reviewAppFrames.length)) return '';
+      // 整体意见不绑定回看中的应用或网页截图。标注图按框选顺序各发送一次。
+      if (r.trial || this.reviewResultFrames.length) return '';
       if (attachments.has(this.currentReviewFrame)) return attachments.get(this.currentReviewFrame);
-      if (this.reviewWeb && r.ready) return this.captureReviewWeb(r.key,'',r.page);
+      if (this.reviewWeb && r.ready){
+        const result=await call('capture_review_web',r.key,r.page);
+        return result?.ok ? result.path : '';
+      }
       if (this.reviewImage && r.ready) return this.reviewImageAttachment();
       return '';
+    },
+    // 只在本机留一份可重画的底图和框坐标。已发送的图片和历史消息始终不变。
+    async saveReviewDraft(r,runId){
+      if (!runId || !r.marks.length || !r.marks.every(m=>m.frame && m.target===r.item?.target)) return;
+      const frames=[...new Set(r.marks.map(m=>m.frame))];
+      const images=await Promise.all(frames.map(f=>f.bitmap));
+      if (images.some(image=>!image)) return;
+      const marks=r.marks.map(({number,note,location,region,frame,page})=>({
+        number,note,location,region:{...region},page,index:frames.indexOf(frame),
+      }));
+      await writeDraft({id:'review:'+r.task.id,runId,updatedAt:Date.now(),target:r.item.target,text:r.note,
+        noteSource:r.noteSource && {...r.noteSource},images,marks});
+    },
+    restoreReviewDraft(draft,runId){
+      const r=this.review;
+      if (!draft || draft.runId!==runId || Date.now()-draft.updatedAt>DRAFT_MAX_AGE) return false;
+      const item=r.data.artifacts.find(item=>item.target===draft.target);
+      if (!item || !draft.marks.length) return false;
+      const frames=draft.images.map((image,index)=>{
+        const blob=image instanceof Blob ? image : new Blob([image],{type:'image/png'});
+        const source=URL.createObjectURL(blob);
+        r.draftURLs.push(source);
+        const page=draft.marks.find(mark=>mark.index===index)?.page || '';
+        return {key:targetKey(),source,screenshot:{url:source},bitmap:Promise.resolve(blob),page};
+      });
+      r.item=item;
+      r.note=draft.text;
+      r.noteSource=draft.noteSource;
+      r.marks=draft.marks.map(({index,...m})=>({target:item.target,page:'',label:'截图局部',selector:'',...m,frame:frames[index]}));
+      r.nextNumber=Math.max(...r.marks.map(m=>m.number))+1;
+      const frame=r.marks.find(m=>m.target===item.target && m.frame)?.frame;
+      if (frame) this.useReviewScreenshot(r,frame.screenshot,frame);
+      return true;
     },
     async sendReview(){
       if (!this.canSendReview) return;
@@ -613,17 +1010,21 @@ export default {
           groups.get(mark.frame).push(mark);
         }
         const attachments=new Map(Array.from(groups,([frame,marks])=>[frame,this.reviewFrameAttachment(frame,marks)]));
-        const batch=r.marks.map(async ({note,target,page,location,selector,screenshot,frame,number})=>({
-          scope:'part',note,target,page:feedbackPage(target,page),location:frame ? '' : location,selector,number,
-          annotated_frame:!!frame,image:frame ? await attachments.get(frame) : await screenshot,
+        const batch=r.marks.map(async ({note,target,page,frame,number})=>({
+          scope:'part',note,target,page:feedbackPage(target,page),number,
+          annotated_frame:true,image:await attachments.get(frame),
         }));
         if (r.note.trim()){
-          const target=r.item?.target || '';
-          const comment={scope:'whole',note:r.note,target,page:feedbackPage(target,r.page)};
-          batch.unshift(this.reviewWholeImage(attachments).catch(()=> '').then(image=>({...comment,image})));
+          const {target,page}=r.noteSource || noteSource(r);
+          const comment={scope:'whole',note:r.note,target,page:feedbackPage(target,page)};
+          // 切换成果后不能把当前预览的截图附在之前的整体意见上。
+          if (this.reviewNoteElsewhere) batch.unshift(comment);
+          else batch.unshift(this.reviewWholeImage(attachments).catch(()=> '').then(image=>({...comment,image})));
         }
         const comments=await Promise.all(batch);
-        await apiq(reviewUrl(r.task)+'/feedback',{method:'POST',body:{run_id:r.data.run_id,comments}});
+        const result=await apiq(reviewUrl(r.task)+'/feedback',{method:'POST',body:{run_id:r.baseRunId || r.data.run_id,comments}});
+        // 发送成功后，本地草稿写入失败也不能引导用户重复发送。
+        await this.saveReviewDraft(r,result?.run_id).catch(()=>{});
       }catch(error){
         r.error=errorText(error,'发送修改意见失败');
         return;

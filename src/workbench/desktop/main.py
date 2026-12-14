@@ -114,6 +114,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         if n and _alert(f"有 {n} 个任务正在执行", "退出会停止这些任务（远程服务器上的进程也会被结束）。",
                         ("退出", "取消")) != 0:
             return False   # 取消关闭
+        bridge._close_previews()
         return True
 
     window.events.closing += on_closing

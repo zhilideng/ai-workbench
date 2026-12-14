@@ -57,10 +57,11 @@ export default {
         ()=>{ draft.storageError=true; },
       );
     },
-    forgetReplyDraft(id){
+    async forgetReplyDraft(id){
       const draft=this.replyDrafts.get(id);
       if (draft) this.clearAtts(draft.images);
       this.replyDrafts.delete(id);
+      await writeDraft({id:'review:'+id,text:'',images:[]}).catch(()=>{});
       return writeDraft({id,text:'',images:[]}).catch(error=>console.warn('移除会话草稿失败',error));
     },
     cleanReplyDrafts(){

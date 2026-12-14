@@ -20,18 +20,18 @@ _REFERENCE = re.compile(r"参考|官方文档|教程|素材|依赖|\b(?:referenc
 _PUNCTUATION = "，。！？；：、）】》〉，.,;!?]"
 _KINDS = {
     **dict.fromkeys((".html", ".htm"), "html"),
-    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico"), "image"),
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico",
+                     ".heic", ".heif", ".tif", ".tiff", ".jp2", ".jxl", ".icns"), "image"),
+    **dict.fromkeys((".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".odt"), "document"),
     **dict.fromkeys((".txt", ".md", ".csv", ".tsv", ".json"), "text"),
     **dict.fromkeys((".mp4", ".webm", ".mov"), "video"),
     **dict.fromkeys((".mp3", ".wav", ".m4a", ".ogg"), "audio"),
-    ".app": "app", ".pdf": "pdf",
+    ".app": "app", ".pdf": "pdf", ".zip": "file",
 }
 _OUTPUT_DIRS = {"dist", "build", "out", "output", "public", "release", "exports", "artifacts", "deliverables"}
 _SKIP_DIRS = {"node_modules", "vendor", "venv", "__pycache__", "coverage", "target", "assets", "tests", "fixtures"}
-_FINDABLE = {"html", "app", "image", "pdf", "audio", "video"}
-_DOCUMENTS = {".docx", ".pptx", ".xlsx", ".odt", ".zip"}
+_FINDABLE = {"html", "app", "image", "pdf", "audio", "video", "document", "file"}
 _REPORTS = {".md", ".txt", ".csv", ".tsv"}
-_MAX_ARTIFACTS = 8
 _FRAME_HEADER = "接着改刚交付的成果，附图标出这次要改的位置。下列为「位置：改法」。"
 
 
@@ -108,7 +108,7 @@ def _links(text: str):
             yield (score, match[0].rstrip(_PUNCTUATION), "")
         for match in _LOCAL_PATH.finditer(_URL.sub("", remaining)):
             path = match[1] or match[0]
-            if Path(unquote(path)).suffix.lower() in _KINDS.keys() | _DOCUMENTS:
+            if Path(unquote(path)).suffix.lower() in _KINDS:
                 yield (score + 1, path, "")
 
 
@@ -131,7 +131,7 @@ def _workspace_outputs(task: dict, run: dict):
         for name in names:
             suffix = Path(name).suffix.lower()
             kind = _KINDS.get(suffix)
-            if name.startswith(".") or (kind not in _FINDABLE and suffix not in _REPORTS | _DOCUMENTS
+            if name.startswith(".") or (kind not in _FINDABLE and suffix not in _REPORTS
                                          and not (in_output and kind == "text")):
                 continue
             path = Path(folder) / name
@@ -152,7 +152,7 @@ def _recorded_image_target(run_id: int, image: review_outputs.RecordedImage) -> 
     return str(image.path) if image.path else f"生成图片 {image.number}（执行 #{run_id}）"
 
 
-def _artifacts(task: dict, run: dict, limit: int | None = _MAX_ARTIFACTS) -> list[dict]:
+def _artifacts(task: dict, run: dict) -> list[dict]:
     ranked = []
     if run["review_target"]:
         ranked.append((0, run["review_target"], ""))
@@ -173,15 +173,13 @@ def _artifacts(task: dict, run: dict, limit: int | None = _MAX_ARTIFACTS) -> lis
         elif kind == "file":
             path = Path(value)
             suffix = path.suffix.lower()
-            if suffix in _KINDS.keys() | _DOCUMENTS and not any(part.startswith(".") and part != ".." for part in path.parts):
+            if suffix in _KINDS and not any(part.startswith(".") and part != ".." for part in path.parts):
                 ranked.append((18 if suffix not in {".json", ".md", ".txt"} else 35, value, ""))
     items = {}
     for _, target, label in sorted(ranked, key=lambda entry: entry[0]):
         item = images.get(target) or _candidate(task["id"], target, label)
         if item:
             items.setdefault(item["target"], item)
-        if limit is not None and len(items) >= limit:
-            break
     return list(items.values())
 
 
@@ -189,9 +187,14 @@ def _current(task_id: int) -> tuple[dict, dict | None]:
     task = TaskRepo.get(task_id)
     if not task:
         raise NotFound("任务不存在")
-    if task["agent_id"] or task["status"] not in ("review", "done"):
+    run = RunRepo.latest(task_id)
+    # 修改中断时仍可回到之前交付的成果，提交时继续用最新轮次校验并发。
+    retry = (task["status"] in ("failed", "cancelled") and run
+             and run["status"] in ("error", "cancelled", "interrupted")
+             and RunRepo.recent_successes_before(task_id, run["id"]))
+    if task["agent_id"] or (task["status"] not in ("review", "done") and not retry):
         raise Conflict("请在主任务进入待验收后打开成果")
-    return task, RunRepo.latest(task_id)
+    return task, run
 
 
 def get_review(task_id: int) -> dict:
@@ -216,7 +219,7 @@ def get_run_artifacts(run_id: int) -> dict:
     task = TaskRepo.get(run["task_id"]) if run else None
     if not task:
         raise NotFound("运行记录不存在")
-    artifacts = _artifacts(task, run, limit=None) if run["status"] == "success" else []
+    artifacts = _artifacts(task, run) if run["status"] == "success" else []
     return {"run_id": run_id, "artifacts": artifacts, "web_backups": _web_backups(task, run_id, artifacts)}
 
 
@@ -262,8 +265,18 @@ def set_target(task_id: int, run_id: int, target: str) -> dict:
 
 
 def _feedback_target(task: dict, target: str, page: str) -> str:
-    if page.startswith(("http://", "https://")):
-        return page
+    # 只在生成反馈时解码一次。原始 URL 仍用于网页导航、标注匹配和截图。
+    def readable(value: str) -> str:
+        try:
+            decoded = unquote(value, errors="strict")
+        except UnicodeDecodeError:
+            return value
+        return decoded if decoded.isprintable() else value
+
+    if page.startswith(("http://", "https://")) or (not page and target.startswith(("http://", "https://"))):
+        return readable(page or target)
+    if page and page != Path(target).name:
+        page = readable(page)
     if Path(target).is_absolute() and task["workdir"]:
         try:
             target = str(Path(target).relative_to(task["workdir"]))
@@ -274,36 +287,29 @@ def _feedback_target(task: dict, target: str, page: str) -> str:
     return target
 
 
-def _same_local_selection(task: dict, run: dict | None, target: str, page: str, selector: str) -> bool:
-    if not task["session_id"] or not run or run["status"] != "success" or not re.fullmatch(r"#[\w-]+", selector):
-        return False
-    path = Path(target)
-    if not path.is_absolute() or path.suffix.lower() not in (".html", ".htm") or page != path.name:
-        return False
-    prior = run["prompt"]
-    location = f"{_feedback_target(task, target, page)} {selector}"
-    if prior.partition("\n")[0] in (f"改 {location}", f"改 {location}（现状图）"):
-        return True
-    # 兼容旧版记录。只有上一轮明确指向同一文件、页面和元素时，才能省去路径。
-    lines = prior.partition("\n\n")[0].splitlines()
-    return (lines[:2] == ["【成果验收反馈】", "范围：局部"] and lines.count(f"成果：{target}") == 1
-            and f"页面：{page}" in lines
-            and sum(line.startswith("范围：") for line in lines) == 1
-            and sum(line.startswith("位置：") for line in lines) == 1
-            and any(line.startswith("位置：") and line.endswith(" · " + selector) for line in lines))
+def _feedback_location(location: str, selector: str, number: int | None) -> str:
+    # 旧版把网页文字和 CSS 路径拼在一起。优先使用用户实际看到的文字。
+    if selector:
+        location = location.removesuffix(" · " + selector)
+    label = " ".join(location.split())
+    if label and label != selector:
+        return f"「{label}」" if selector else label
+    if re.fullmatch(r"#[\w-]+", selector):
+        return selector
+    return f"第{number}处标注" if number else "选中区域"
 
 
-def _can_refer_to_last_artifact(task: dict, run: dict | None, subject: str) -> bool:
-    """原会话或交接给新会话的文本能唯一定位成果时，省略路径。"""
+def _handoff_identifies_artifact(task: dict, run: dict | None, subject: str) -> bool:
+    """交接给新会话的文字能唯一定位成果时，省略路径。"""
     if not subject or not run or run["status"] != "success":
         return False
     reply = run["result"] or ""
-    if not task["session_id"] and len(reply.strip()) > HANDOFF_TURN_CHARS:
+    if len(reply.strip()) > HANDOFF_TURN_CHARS:
         return False
     generated = {_recorded_image_target(run["id"], output)
                  for kind, output in review_outputs.recorded_outputs(run["id"]) if kind == "image"}
     # 新会话只带上历史文字，不会收到上一轮生成图片的工具记录。
-    reported = {_feedback_target(task, target, "") for target in generated} if task["session_id"] else set()
+    reported = set()
     for _, target, label in _links(reply):
         item = _candidate(task["id"], target, label)
         if item:
@@ -349,52 +355,35 @@ def feedback_message(task_id: int, run_id: int | None, comments: list[dict], leg
             selector = location.rpartition(" · ")[2]
         target, page = item["target"].strip(), item["page"].strip()
         subject = _feedback_target(task, target, page)
-        if len(comments) == 1 and partial and not annotated and _same_local_selection(task, run, target, page, selector):
-            subject = ""
+        point = _feedback_location(location, selector, number) if partial and not annotated else ""
         image = ""
         if path:
             if path not in picture_numbers:
                 images.append(path)
                 picture_numbers[path] = len(images)
             image = f"图{picture_numbers[path]}"
-        entries.append((subject, (selector or location) if partial else "", image, note, number if annotated else None))
+        entries.append((subject, point, image, note, number if annotated else None))
     for path in legacy_images or []:
         if path not in images:
             images.append(path)
     has_numbered_frames = any(number is not None for _, _, _, _, number in entries)
-    picture_context = "（现状图）" if images else ""
-    if len(entries) == 1 and not has_numbered_frames:
-        subject, location, _, note, _ = entries[0]
-        point = " ".join(part for part in (subject, location) if part) or "成果"
-        command = f"改{point}" if point.startswith("#") or point == "成果" else f"改 {point}"
-        message = f"{command}{picture_context}\n{note}"
-    else:
-        shared = entries[0][0] if all(entry[0] == entries[0][0] for entry in entries) else ""
-        if has_numbered_frames:
-            lines = [_FRAME_HEADER]
-            if shared and not _can_refer_to_last_artifact(task, run, shared):
-                lines.append(f"成果：{shared}")
+    shared = entries[0][0] if all(entry[0] == entries[0][0] for entry in entries) else ""
+    lines = [_FRAME_HEADER if has_numbered_frames else "接着改刚交付的成果。下列为「位置：改法」。"]
+    # 单个成果的编号标注可以直接沿用原会话上下文。
+    if shared and (not has_numbered_frames
+                   or (not task["session_id"] and not _handoff_identifies_artifact(task, run, shared))):
+        lines.append(f"成果：{shared}")
+    for subject, location, image, note, number in entries:
+        if number is not None:
+            reference = f"{image}的{number}号框"
         else:
-            command = f"改 {shared}" if shared else "改成果"
-            lines = [f"{command}{picture_context}"]
-        for index, (subject, location, image, note, number) in enumerate(entries, 1):
-            if has_numbered_frames:
-                if number is not None:
-                    reference = f"{image}的{number}号框"
-                elif not location and len(images) == 1:
-                    reference = "整体"
-                else:
-                    reference = " ".join(filter(None, (location or "整体", image)))
-                point = " ".join(filter(None, ("" if shared else subject, reference)))
-                opinion = note.replace("\n", "\n  ")
-                lines.append(f"{point}：{opinion}")
-                continue
-            point = " ".join(part for part in ("" if shared else subject, location or "整体") if part)
-            label = f"{point} · {image}" if image else point
-            indent = " " * (len(str(index)) + 2)
-            opinion = note.replace("\n", "\n" + indent)
-            lines.extend((f"{index}. 定位 {label}", f"{indent}改：{opinion}"))
-        message = "\n".join(lines)
+            reference = location or "整体"
+            if image and (location or len(images) > 1):
+                reference += f"（{image}）"
+        point = " ".join(filter(None, ("" if shared else subject, reference)))
+        opinion = note.replace("\n", "\n  ")
+        lines.append(f"{point}：{opinion}")
+    message = "\n".join(lines)
     if len(message.encode()) > 64000:
         raise BadRequest("修改意见合计过长，请精简后发送")
     return message, images

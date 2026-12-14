@@ -75,11 +75,122 @@ function nativeTrial(t,methods){
   const item={kind:'app',target:'/project/示例.app'};
   const vm={...review.methods,native:true,$refs:{},$nextTick(){},review:{
     item,task:{id:1},data:{run_id:10,artifacts:[item]},feedback:true,mode:'whole',trial:'',
-    note:'背景变成紫色',marks:[],nextNumber:1,page:'',screenshot:null,ready:false,
+    note:'背景变成紫色',marks:[],markRevision:0,nextNumber:1,page:'',screenshot:null,ready:false,
   }};
   for (const [name,get] of Object.entries(review.computed)) Object.defineProperty(vm,name,{get});
   return vm;
 }
+
+test('切换文档只挂载最后一个原生预览，重新载入和关闭能清理视图',async t=>{
+  const place=t.mock.fn(async()=>({ok:true})),close=t.mock.fn(async()=>({ok:true}));
+  const vm=nativeTrial(t,{place_review_document:place,close_review_web:close});
+  globalThis.ResizeObserver=class{observe(){} disconnect(){}};
+  t.after(()=>{ delete globalThis.ResizeObserver; });
+  vm.$refs.reviewWeb={isConnected:true,getBoundingClientRect:()=>({x:10,y:20,width:300,height:500})};
+  const ticks=[];
+  vm.$nextTick=callback=>ticks.push(callback);
+  vm.setReviewItem({kind:'html',target:'/project/index.html'});
+  const doc={kind:'document',target:'/project/报告.docx'};
+  vm.setReviewItem(doc);
+  ticks.splice(0).forEach(f=>f());
+  await vm._reviewPlacement;
+  const key=vm.review.key;
+  assert.deepEqual(place.mock.calls.map(c=>c.arguments),[[key,1,doc.target,[10,20,300,500]]]);
+  assert.equal(vm.review.ready,true);
+  assert.equal(vm.canSelectReviewPart,false);
+  await vm.reloadReviewWeb();
+  ticks.shift()();
+  await vm._reviewPlacement;
+  assert.equal(place.mock.callCount(),2);
+  assert.notEqual(vm.review.key,key);
+  vm.setReviewItem({kind:'file',target:'a.zip'});
+  await vm._reviewPlacement;
+  assert.deepEqual(close.mock.calls.slice(-2).map(c=>c.arguments[0]),[key,place.mock.calls[1].arguments[0]]);
+});
+
+test('图片解码失败仅切换一次系统解码，重试保留原成果和意见',async t=>{
+  const vm=nativeTrial(t,{}), r=vm.review;
+  const image={kind:'image',target:'/project/封面.jpg'};
+  r.data.artifacts.push(image);
+  vm.setReviewItem(image,true);
+  const currentTarget=vm.$refs.reviewImage={};
+  vm.reviewImageFailed({currentTarget});
+  assert.ok(vm.reviewImageSource.includes('/review/image?'));
+  vm.reviewImageFailed({currentTarget});
+  assert.ok(r.loadError);
+  assert.equal(r.item,image);
+  await vm.retryReview();
+  assert.equal(r.loadError,'');
+  assert.ok(vm.reviewImageSource.includes('/file?'));
+  assert.equal(r.note,'背景变成紫色');
+  vm.setReviewItem({kind:'image',target:'/project/照片.HEIC'});
+  assert.ok(vm.reviewImageSource.includes('/review/image?'));
+  vm.reviewImageFailed({currentTarget:{}});
+  assert.equal(r.loadError,'');
+  vm.setReviewItem({kind:'image',target:'/project/图.svg'});
+  assert.ok(vm.reviewImageSource.includes('/file?'));
+});
+
+test('切换成果会取消旧的 PDF 请求，迟到的响应不会覆盖现有成果',async t=>{
+  const vm=nativeTrial(t,{});
+  let finish,signal;
+  t.mock.method(globalThis,'fetch',(_,opt)=>{
+    signal=opt.signal;
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  vm.setReviewItem({kind:'pdf',target:'/project/手册.pdf'});
+  vm.setReviewItem({kind:'image',target:'/project/照片.png'});
+  assert.equal(signal.aborted,true);
+  finish({ok:true,json:async()=>({page_sizes:[[400,300]]})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(vm.review.filePreview,null);
+  assert.equal(vm.review.loadError,'');
+});
+
+test('单个应用可用紧凑启动入口，应用与其他成果一起预览时使用统一弹窗', t=>{
+  const vm=nativeTrial(t,{});
+  const r=vm.review;
+  const archive={kind:'file',target:'/project/安装包.zip'};
+  assert.equal(vm.reviewQuickStart,true);
+  r.data.artifacts.push(archive);
+  assert.equal(vm.reviewAppStart,true);
+  assert.equal(vm.reviewQuickStart,false);
+  r.item=archive;
+  assert.equal(vm.reviewQuickStart,false);
+});
+
+test('授权重开后恢复试用面板，并为各画面的框选生成跨窗口可用的缩略图',async t=>{
+  const start=t.mock.fn(async()=>({ok:true,detached:true}));
+  const vm=nativeTrial(t,{screen_capture_allowed:async()=>true,start_review_trial:start});
+  const {item,data}=vm.review;
+  const task={id:1,status:'done',runs:[{id:10,status:'success'}]};
+  const images=['image A','image B'].map(text=>new TextEncoder().encode(text).buffer);
+  const region={x:.2,y:.3,w:.4,h:.5};
+  const draft={resumeTrial:true,updatedAt:Date.now(),taskId:1,runId:10,latest:10,target:item.target,text:'整体加亮',
+    images,marks:[{index:0,number:2,note:'改形状',region},{index:1,number:3,note:'改颜色',region}]};
+  t.mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>data}));
+  globalThis.Image=class {
+    naturalWidth=256;
+    naturalHeight=128;
+    async decode(){ assert.ok(this.src.startsWith('blob:')); }
+  };
+  globalThis.document={createElement:()=>({getContext:()=>({drawImage(){}}),
+    toDataURL(){ assert.equal(this.width,128); assert.equal(this.height,64); return 'data:image/png;base64,AA=='; }})};
+  t.after(()=>{ delete globalThis.Image; delete globalThis.document; });
+  Object.assign(vm,{review:null,openTask:async id=>{ assert.equal(id,task.id); vm.sel=task; },
+    syncBrowserVisibility:async()=>{},$refs:{reviewDialog:{showModal(){},close(){}},reviewTitle:{focus(){}}}});
+  await vm.resumeTrial({...draft,updatedAt:0});
+  assert.equal(start.mock.callCount(),0);
+  await vm.resumeTrial(draft);
+  const [key,taskId,target,state]=start.mock.calls[0].arguments;
+  assert.deepEqual([taskId,target,state.note],[task.id,item.target,draft.text]);
+  assert.equal(vm._trialReview.trial,key);
+  assert.deepEqual(state.marks.map(m=>[m.number,m.note,m.frame.index,m.frame.source]),
+    [[2,'改形状',0,'data:image/png;base64,AA=='],[3,'改颜色',1,'data:image/png;base64,AA==']]);
+  assert.deepEqual(vm._trialReview.marks.map(m=>m.region),[region,region]);
+  assert.deepEqual(await Promise.all(vm._trialReview.marks.map(async m=>(await m.frame.bitmap).arrayBuffer())),images);
+  vm._trialReview.draftURLs.forEach(url=>URL.revokeObjectURL(url));
+});
 
 test('最新原生应用卡片可直接试用并展开修改面板，普通链接和历史成果不自动运行',async t=>{
   const launch=t.mock.fn(async()=>({ok:true,compact:false}));
@@ -172,7 +283,7 @@ test('原生试用切换画面后可回看和补标，发送顺序独立于回�
     r.imageFrame={key:r.key,source:r.screenshot.url,screenshot:r.screenshot};
     annotate(note);
   }
-  const [first,second]=vm.reviewAppFrames;
+  const [first,second]=vm.reviewResultFrames;
   assert.notEqual(first.source,second.source);
   await vm.startReviewTrial();
   await vm.showReviewFrame(first);
@@ -194,6 +305,211 @@ test('原生试用切换画面后可回看和补标，发送顺序独立于回�
   assert.equal(r.error,'暂时失败');
   assert.equal(r.marks.length,3);
   assert.equal(vm.canSendReview,true);
+});
+
+test('从历史成果继续修改，使用选中的成果和最新轮次，停止后可再试用',async t=>{
+  const vm=nativeTrial(t,{});
+  const {item,data}=vm.review;
+  const original={id:10,status:'success'}, last={id:11,status:'cancelled'};
+  const task={id:1,status:'done',runs:[original,last]};
+  Object.assign(vm,{sel:task,review:null,runArtifacts:{10:data},syncBrowserVisibility:async()=>{},
+    $refs:{reviewDialog:{showModal(){},close(){}},reviewTitle:{focus(){}}}});
+  assert.equal(vm.canReviewEarlierRun(original),true);
+  assert.equal(vm.canTryNativeArtifact(10,item),true);
+  assert.equal(vm.canReviewEarlierRun(last),false);
+  for (const status of ['cancelled','failed','done']){
+    task.status=status;
+    assert.equal(vm.canReviewConversation,true);
+  }
+  task.status='running';
+  assert.equal(vm.canReviewEarlierRun(original),false);
+  task.status='review';
+  last.status='success';
+  assert.equal(vm.canTryNativeArtifact(10,item),false);
+  await vm.editEarlierRun(original);
+  assert.equal(vm.review.readOnly,false);
+  assert.equal(vm.review.item,item);
+  vm.review.note='调整布局';
+  const requests=t.mock.method(globalThis,'fetch',async()=>({ok:false,json:async()=>({detail:'测试结束'})}));
+  await vm.sendReview();
+  const body=JSON.parse(requests.mock.calls[0].arguments[1].body);
+  assert.equal(body.run_id,11);
+  assert.equal(body.comments[0].target,item.target);
+  assert.equal(data.run_id,10);
+});
+
+test('已加载却缩到零宽度的图片按原比例放入标注画布',()=>{
+  const vm={...review.methods,review:{ready:false}};
+  const image={naturalWidth:800,naturalHeight:600,offsetWidth:0,style:{}};
+  vm.reviewImageLoaded({currentTarget:image});
+  assert.equal(image.style.width,'calc(min(800px, 100cqw, 100cqh * 1.3333333333333333) * var(--preview-scale))');
+  assert.equal(image.style.aspectRatio,'800 / 600');
+  assert.equal(vm.review.ready,true);
+  const regular={...image,offsetWidth:750,style:{}};
+  vm.reviewImageLoaded({currentTarget:regular});
+  assert.deepEqual(regular.style,image.style);
+});
+
+test('预览图片滚轮缩放有上下限，框选期间锁定，切换成果会还原',t=>{
+  const vm=nativeTrial(t,{}),r=vm.review;
+  vm.setReviewItem({kind:'image',target:'/project/截图.png'});
+  const wheel=deltaY=>vm.reviewWheel({deltaY,preventDefault(){}});
+  assert.equal(vm.reviewZoomable,true);
+  assert.equal(r.zoom,100);
+  wheel(-10000);
+  assert.equal(r.zoom,400);
+  r.anchor={x:0,y:0};
+  wheel(10000);
+  assert.equal(r.zoom,400);
+  r.anchor=null;
+  wheel(10000);
+  assert.equal(r.zoom,50);
+  vm.setReviewItem({kind:'file',target:'/project/源文件.zip'});
+  assert.equal(r.zoom,100);
+  assert.equal(vm.reviewZoomable,false);
+});
+
+test('切换文件后发送整体意见仍对应输入时的文件，不附上新文件的截图',async t=>{
+  const vm=nativeTrial(t,{}),r=vm.review;
+  vm.setReviewItem({kind:'html',target:'/project/说明.html'});
+  r.page='details.html';
+  vm.trackReviewNote(r.note);
+  vm.setReviewItem({kind:'image',target:'/project/封面.png'});
+  assert.equal(vm.reviewNoteElsewhere,true);
+  vm.reviewWholeImage=t.mock.fn(async()=>'封面.png');
+  const requests=t.mock.method(globalThis,'fetch',async()=>({ok:false,json:async()=>({detail:'测试结束'})}));
+  await vm.sendReview();
+  const {comments}=JSON.parse(requests.mock.calls[0].arguments[1].body);
+  assert.deepEqual(comments,[{scope:'whole',note:r.note,target:'/project/说明.html',page:'details.html'}]);
+  assert.equal(vm.reviewWholeImage.mock.callCount(),0);
+  vm.trackReviewNote('');
+  vm.trackReviewNote('改封面');
+  assert.equal(r.noteSource.target,r.item.target);
+  assert.equal(vm.reviewNoteElsewhere,false);
+});
+
+test('网页局部拖框后保留可交互预览，并发送带编号的整张画面',async t=>{
+  const snapshot=t.mock.fn(async()=>({ok:true,url:'/api/uploads/page.png'}));
+  const mode=t.mock.fn(async()=>({ok:true}));
+  const vm=nativeTrial(t,{capture_review_web:snapshot,review_web_mode:mode,close_review_web:async()=>({ok:true})});
+  const r=vm.review;
+  vm.setReviewItem({kind:'html',target:'/project/index.html'});
+  r.ready=true;
+  r.page='详情.html';
+  r.note='';
+  const key=r.key;
+  const region={x:.1,y:.2,w:.3,h:.4};
+  await vm.reviewEvent({key,type:'region',region});
+  assert.equal(snapshot.mock.callCount(),0);
+  vm.setReviewMode('part');
+  await vm._reviewModes;
+  assert.deepEqual(mode.mock.calls[0].arguments,[key,true]);
+  assert.equal(snapshot.mock.callCount(),0);
+
+  const requests=t.mock.method(globalThis,'fetch',async(url)=>url==='/api/uploads/page.png'
+    ? {ok:true,blob:async()=>new Blob(['page'])}
+    : {ok:false,json:async()=>({detail:'测试结束'})});
+  await vm.reviewEvent({key,type:'region',region});
+  assert.deepEqual(snapshot.mock.calls[0].arguments,[key,'详情.html']);
+  assert.equal(vm.reviewWeb,true);
+  assert.equal(r.key,key);
+  const mark=r.marks[0];
+  assert.deepEqual(mark.region,region);
+  assert.equal(await (await mark.frame.bitmap).text(),'page');
+  mark.note='加粗标题';
+  vm.reviewFrameAttachment=async()=>'/numbered.png';
+  await vm.sendReview();
+  const {comments}=JSON.parse(requests.mock.calls.at(-1).arguments[1].body);
+  assert.deepEqual(comments,[{scope:'part',note:'加粗标题',target:r.item.target,page:'详情.html',
+    number:1,annotated_frame:true,image:'/numbered.png'}]);
+
+  await vm.reselectReviewMark(mark);
+  assert.equal(vm.reviewWeb,false);
+  assert.equal(r.page,'详情.html');
+  assert.equal(r.reselect,1);
+  vm.returnToReviewWeb();
+  assert.equal(vm.reviewWeb,true);
+  assert.equal(r.marks[0],mark);
+  assert.equal(r.mode,'part');
+});
+
+test('重新框选只替换指定框，支持跨画面、取消和保留原编号与意见',async t=>{
+  const vm=nativeTrial(t,{}), r=vm.review;
+  const initial={x:0,y:0,w:.25,h:.25};
+  for (const url of ['first','second']){
+    vm.useReviewScreenshot(r,{url});
+    r.imageFrame={key:r.key,source:url,screenshot:r.screenshot};
+    vm.addReviewMark({region:initial,label:'截图局部'});
+    r.marks.at(-1).note=url;
+  }
+  const [one,two]=r.marks;
+  const point=(x,y)=>({clientX:x,clientY:y,button:0,preventDefault(){},pointerId:1,
+    currentTarget:{setPointerCapture(){},getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})}});
+  await vm.reselectReviewMark(one);
+  assert.equal(vm.reviewImage,'first');
+  assert.equal(vm.canSendReview,false);
+  vm.startReviewRegion(point(25,25));
+  vm.endReviewRegion(point(26,26));
+  assert.equal(one.region,initial);
+  vm.cancelReview();
+  assert.equal(vm.canSendReview,true);
+  assert.equal(one.region,initial);
+  await vm.reselectReviewMark(one);
+  vm.startReviewRegion(point(75,75));
+  vm.endReviewRegion(point(25,25));
+  assert.deepEqual(one.region,{x:.25,y:.25,w:.5,h:.5});
+  assert.equal(two.region,initial);
+  assert.deepEqual(r.marks.map(m=>[m.number,m.note]),[[1,'first'],[2,'second']]);
+  assert.equal(r.nextNumber,3);
+  assert.equal(vm.canSendReview,true);
+});
+
+test('重开停止的标注意见只恢复本轮、本成果的未画框底图和文字',async t=>{
+  const vm=nativeTrial(t,{}),r=vm.review;
+  r.draftURLs=[];
+  const draft={target:r.item.target,runId:11,updatedAt:Date.now(),images:[new Blob(['clean'])],
+    text:'整体加亮',marks:[{index:0,number:3,note:'改颜色',region:{x:0,y:0,w:.2,h:.2}}]};
+  assert.equal(vm.restoreReviewDraft(draft,12),false);
+  assert.equal(vm.restoreReviewDraft({...draft,target:'/other.app'},11),false);
+  assert.equal(vm.restoreReviewDraft({...draft,updatedAt:0},11),false);
+  assert.equal(vm.restoreReviewDraft(draft,11),true);
+  assert.equal(vm.reviewImageMarks[0].note,'改颜色');
+  assert.equal((await (await vm.currentReviewFrame.bitmap).text()),'clean');
+  assert.equal(r.note,'整体加亮');
+  assert.equal(r.nextNumber,4);
+  await vm.closeReview();
+});
+
+test('原生框选只处理当前试用，截图保存前保持应用焦点，重复点击只截一次',async t=>{
+  const calls=[];
+  let finish;
+  const vm=nativeTrial(t,{
+    start_review_trial:async()=>({ok:true}),
+    capture_review_screen:key=>{
+      calls.push(['capture',key]);
+      return new Promise(resolve=>{ finish=resolve; });
+    },
+    close_review_trial:async key=>{ calls.push(['close',key]); return {ok:true}; },
+  });
+  await vm.startReviewTrial();
+  const key=vm.review.trial, event={type:'trialCapture',key};
+  vm.reviewEvent({...event,key:'old'});
+  vm.review.more=true;
+  vm.reviewEvent(event);
+  assert.equal(vm.reviewLocked,false);
+  vm.review.more=false;
+  vm.reviewEvent(event);
+  vm.reviewEvent(event);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,[['capture',key]]);
+  assert.equal(vm.review.trial,key);
+  finish({ok:true,url:'/running.png'});
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,[['capture',key],['close',key]]);
+  assert.equal(vm.reviewImage,'/running.png');
+  assert.equal(vm.review.mode,'part');
+  vm.reviewEvent(event);
+  assert.equal(vm.reviewLocked,false);
 });
 
 test('截取失败展开工具条，取消手动截取保留原生试用和意见',async t=>{
@@ -817,4 +1133,76 @@ test('选择靠后的主会话或子会话不改变前五条，展开后可以�
   assert.equal(vm.sideProjects[0].groups[1].items.find(t=>t.id===3).childrenOpen,true);
   vm.toggleSideTasks(vm.sideProjects[0]);
   assert.deepEqual(ids(),[1,8,7,6,5]);
+});
+
+test('独立试用面板返回主窗口时保留底图和意见，旧面板的事件不能结束新试用',async t=>{
+  const close=t.mock.fn(async()=>({ok:true}));
+  const vm=nativeTrial(t,{start_review_trial:async()=>({ok:true,detached:true}),close_review_trial:close});
+  const r=vm.review, frame={source:'/original.png'};
+  r.marks=[{number:1,note:'改色',frame,target:r.item.target},{number:2,note:'删除这条'}];
+  vm.$refs={reviewDialog:{close(){},showModal:t.mock.fn()},reviewTitle:{focus(){}}};
+  vm.syncBrowserVisibility=async()=>{};
+  await vm.startReviewTrial();
+  assert.equal(vm.review,null);
+  assert.ok(r.trial);
+  await vm.reviewEvent({type:'trialEnd',key:'previous',changes:{}});
+  assert.equal(close.mock.callCount(),0);
+  const result={url:'/new.png'};
+  await vm.reviewEvent({type:'trialEnd',key:r.trial,changes:{
+    action:'capture',result,note:'整体加亮',marks:[{number:1,note:'改成蓝色'}],
+  }});
+  assert.equal(close.mock.callCount(),1);
+  assert.equal(vm.review,r);
+  assert.equal(r.trial,'');
+  assert.equal(r.note,'整体加亮');
+  assert.equal(r.mode,'part');
+  assert.equal(r.screenshot,result);
+  assert.equal(r.marks.length,1);
+  assert.equal(r.marks[0].frame,frame);
+  assert.equal(r.marks[0].note,'改成蓝色');
+  assert.equal(vm.$refs.reviewDialog.showModal.mock.callCount(),1);
+});
+
+test('关闭空白试用小窗后回到原工作台，再次试用可返回预览',async t=>{
+  const vm=nativeTrial(t,{start_review_trial:async()=>({ok:true,detached:true}),close_review_trial:async()=>({ok:true})});
+  const r=vm.review;
+  vm.$refs={reviewDialog:{close(){},showModal:t.mock.fn()},reviewTitle:{focus(){}}};
+  vm.syncBrowserVisibility=async()=>{};
+  await vm.startReviewTrial();
+  await vm.reviewEvent({type:'trialEnd',key:r.trial,changes:{action:'close',marks:[],note:''}});
+  assert.equal(vm.review,null);
+  assert.equal(vm._trialReview,null);
+  assert.equal(vm.$refs.reviewDialog.showModal.mock.callCount(),0);
+  vm.review=r;
+  await vm.startReviewTrial();
+  await vm.reviewEvent({type:'trialEnd',key:r.trial,changes:{action:'preview',marks:[],note:'应用改名'}});
+  assert.equal(vm.review.note,'应用改名');
+  assert.equal(vm.$refs.reviewDialog.showModal.mock.callCount(),1);
+});
+
+test('切换成果重新显示已收起的修改意见并保留草稿，只读预览除外', t=>{
+  const vm=nativeTrial(t,{}),r=vm.review;
+  r.feedback=false;
+  vm.pickReviewChoice({kind:'html',target:'/project/index.html'});
+  assert.equal(r.feedback,true);
+  assert.equal(r.note,'背景变成紫色');
+  r.feedback=false;
+  r.readOnly=true;
+  vm.pickReviewChoice({kind:'document',target:'/project/周报.docx'});
+  assert.equal(r.feedback,false);
+});
+
+test('成果菜单选中当前应用不会重置标注，切换其他文件会收起菜单', t=>{
+  const vm=nativeTrial(t,{}),r=vm.review;
+  const screenshot=r.screenshot={url:'/current.png'};
+  r.choosing=true;
+  vm.pickReviewChoice(r.item);
+  assert.equal(r.choosing,false);
+  assert.equal(r.screenshot,screenshot);
+  const image={kind:'image',target:'/project/画面.png'};
+  r.choosing=true;
+  vm.pickReviewChoice(image);
+  assert.equal(r.item,image);
+  assert.equal(r.choosing,false);
+  assert.equal(r.screenshot,null);
 });

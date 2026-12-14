@@ -501,7 +501,7 @@
                     <button v-if="item.kind==='image'" type="button" class="chat-output-image"
                       :aria-label="'查看图片 '+item.label" @click="openRunArtifact(r.id,item,$event.currentTarget)">
                       <img :src="artifactViewUrl(item)" :alt="item.label" loading="lazy" decoding="async"
-                        @error="$event.target.classList.add('unavailable')">
+                        @error="artifactThumbnailFailed($event,item)">
                     </button>
                     <button v-else-if="canTryNativeArtifact(r.id,item)" type="button" class="chat-output-file"
                       :title="item.target" @click="openReview(sel,$event,runArtifacts[r.id],item,true)">
@@ -529,9 +529,14 @@
                 <span v-if="r.cost">· ${{ r.cost.toFixed(4) }}</span>
                 <span v-if="runTokens(r.id)">· {{ runTokens(r.id) }}</span>
               </div>
+              <div v-if="canReviewEarlierRun(r)" class="chat-result-actions">
+                <button type="button" class="btn chat-edit-result" @click="editEarlierRun(r,$event)">
+                  <ic n="edit" :s="15"></ic>修改成果
+                </button>
+              </div>
             </template>
           </template>
-          <div v-if="['review','done'].includes(sel.status) && !isChildTask(sel)" class="chat-result-actions">
+          <div v-if="canReviewConversation" class="chat-result-actions">
             <button type="button" class="btn chat-edit-result" @click="openReview(sel,$event)">
               <ic n="edit" :s="15"></ic>修改成果
             </button>
@@ -616,6 +621,8 @@
       <div class="page-browser-location" :title="browser.page" aria-label="当前网页地址">
         <ic n="globe" :s="15"></ic><span class="ell">{{ browser.page }}</span>
       </div>
+      <preview-zoom v-if="browser.ready && !browser.error" :key="browser.key" browser
+        :value="browser.zoom" :native-key="browser.key" @change="browser.zoom=$event"></preview-zoom>
       <a v-if="browserExternal" :href="browserExternal" target="_blank" rel="noopener noreferrer" class="ibtn"
         aria-label="在系统浏览器中打开" title="在系统浏览器中打开"><ic n="external" :s="15"></ic></a>
       <button type="button" class="ibtn page-browser-expand" :aria-pressed="browser.expanded" @click="browser.expanded=!browser.expanded"
@@ -685,7 +692,7 @@
   </dialog>
 
   <dialog v-if="review" ref="reviewDialog" class="source-dialog result-dialog"
-    :class="{'native-review':reviewNativeApp,'native-start':reviewAppStart,'result-trial':review.trial,
+    :class="{'native-review':reviewNativeApp,'native-start':reviewQuickStart,'result-trial':review.trial,
       'trial-compact':review.compact,'trial-marked':review.trial && !review.compact && review.marks.length,
       'review-loading':review.loading && !review.data}"
     :aria-labelledby="review.compact?'trial-title':'review-title'" @cancel.prevent="cancelReview"
@@ -714,12 +721,13 @@
           :disabled="reviewLocked || !review.data" @click="toggleReviewFeedback">
           <ic n="edit" :s="14"></ic>修改意见
         </button>
-        <button v-if="!review.loading && !review.trial && !review.readOnly && review.task.status==='review' && (!reviewNativeApp || !reviewNoteCount)"
+        <button v-if="!review.loading && !review.trial && !review.readOnly && review.task.status==='review'
+          && (!review.baseRunId || review.baseRunId===review.data?.run_id) && (!reviewNativeApp || !reviewNoteCount)"
           type="button" class="btn result-approve" :class="reviewNativeApp?'ghost':'primary'" :disabled="reviewLocked || !review.data"
           @click="approveReview"><ic n="check" :s="14"></ic>验收通过</button>
         <div v-if="reviewNativeApp" class="trial-more">
           <button ref="reviewMore" type="button" class="source-close" :disabled="reviewLocked" :aria-expanded="review.more"
-            title="更多操作" aria-label="更多操作" @click.stop="review.more=!review.more"><ic n="more" :s="19"></ic></button>
+            title="更多操作" aria-label="更多操作" @click.stop="review.choosing=false; review.more=!review.more"><ic n="more" :s="19"></ic></button>
           <div v-if="review.more" class="trial-options">
             <button type="button" @click="captureReviewApp(true)"><ic n="capture" :s="15"></ic>手动截取</button>
             <button type="button" @click="$refs.reviewFile.click()"><ic n="image" :s="15"></ic>选择截图</button>
@@ -734,9 +742,9 @@
     <div v-if="review.trial" class="trial-actions">
       <div v-if="review.compact" class="trial-summary">
         <strong id="trial-title"><ic n="logo" :s="16"></ic>让 AI 修改应用</strong>
-        <button type="button" class="btn ghost trial-back" :disabled="reviewLocked" @click="returnToReview">返回预览</button>
+        <button type="button" class="btn trial-back" :disabled="reviewLocked" @click="returnToReview"><ic n="back" :s="14"></ic>返回预览</button>
       </div>
-      <button type="button" class="btn trial-primary" :disabled="reviewLocked" @click="captureReviewApp()"
+      <button ref="trialCapture" type="button" class="btn trial-primary" :disabled="reviewLocked" @click="captureReviewApp()"
         :aria-describedby="review.compact ? null : 'trial-help'" title="截取当前应用窗口，框选后逐处填写修改要求">
         <ic n="select-area" :s="18"></ic>{{ review.capturing ? '正在截取窗口…' : review.compact ? '框选局部修改' : '框选要改的地方' }}
       </button>
@@ -746,13 +754,27 @@
       </button>
       <p v-else id="trial-help" :class="review.marks.length ? 'sr' : 'result-tip'">在当前窗口截图上框选，逐处写下改法。</p>
     </div>
-    <div v-else-if="review.item && (!reviewNativeApp || reviewChoices.length>1)" class="result-location">
-      <ic :n="reviewWeb?'external':'file'" :s="14"></ic>
-      <select v-if="reviewChoices.length>1" :value="review.item.target" aria-label="选择成果"
-        :disabled="review.busy || review.capturing || review.opening"
-        @change="setReviewItem(reviewChoices.find(item=>item.target===$event.target.value))">
-        <option v-for="item in reviewChoices" :key="item.target" :value="item.target">{{ item.label }}</option>
-      </select>
+    <div v-else-if="review.item && (!reviewNativeApp || reviewChoices.length>1 || reviewZoomable)" class="result-location" :class="{'web-choosing':reviewNativeView && review.choosing}">
+      <div v-if="reviewChoices.length>1" class="result-picker"
+        @keydown.down.prevent="moveReviewChoice(1)" @keydown.up.prevent="moveReviewChoice(-1)"
+        @focusout="if ($event.relatedTarget && !$event.currentTarget.contains($event.relatedTarget)) review.choosing=false;">
+        <button ref="resultPickerButton" class="result-choice" type="button" :disabled="reviewLocked"
+          aria-haspopup="menu" :aria-expanded="!!review.choosing" :aria-label="'选择成果，当前为'+review.item.label"
+          @click.stop="toggleReviewChoices()">
+          <ic :n="reviewIcon(review.item)" :s="16"></ic><span class="ell">{{ review.item.label }}</span>
+          <ic :n="review.choosing?'chevu':'chevd'" :s="15"></ic>
+        </button>
+        <div v-if="review.choosing" ref="resultOptions" class="result-options" role="menu" aria-label="选择成果">
+          <button v-for="item in reviewChoices" :key="item.target" type="button" role="menuitemradio"
+            :title="item.target" :aria-checked="item.target===review.item.target" tabindex="-1"
+            @click="pickReviewChoice(item)">
+            <ic :n="reviewIcon(item)" :s="17"></ic><span class="ell">{{ item.label }}</span>
+            <small>{{ artifactKind(item) }}</small>
+            <ic v-if="item.target===review.item.target" n="check" :s="15" :w="2.5"></ic>
+          </button>
+        </div>
+      </div>
+      <ic v-else :n="reviewIcon(review.item)" :s="14"></ic>
       <span v-if="review.item.kind==='web' || reviewChoices.length===1" class="result-address ell"
         :title="review.item.kind==='web' ? review.page : review.item.label">
         {{ review.item.kind==='web' ? review.page : review.item.label }}
@@ -760,10 +782,15 @@
       <span v-if="review.fallback" class="result-fallback" :title="review.fallback">
         {{ review.item.kind==='web' ? '已切换到备用地址' : '已切换到本地成果' }}
       </span>
-      <span v-else-if="reviewWeb && native && !review.ready && !review.loadError" class="result-fallback" role="status">正在加载…</span>
+      <span v-else-if="((reviewNativeView && native) || reviewImage) && !review.ready && !review.loadError" class="result-fallback" role="status">正在加载…</span>
       <span v-else-if="review.item.kind==='app' && reviewWeb && native && review.ready" class="result-fallback">内嵌试用</span>
       <div class="spacer"></div>
-      <button v-if="reviewWeb && native && !reviewNativeApp" type="button" class="source-close" :disabled="review.busy"
+      <button v-if="review.screenshot && !reviewNativeApp && (review.item.app_preview || ['web','html'].includes(review.item.kind))" type="button" class="btn sm"
+        :disabled="reviewLocked" @click="returnToReviewWeb"><ic n="back" :s="14"></ic>返回网页</button>
+      <preview-zoom v-if="reviewZoomable" :key="review.key" :value="review.zoom"
+        :native-key="reviewNativeView ? review.key : ''" :disabled="reviewLocked || !!review.anchor || (reviewNativeView && !review.ready)"
+        @change="zoomReview"></preview-zoom>
+      <button v-if="reviewNativeView && native && !reviewNativeApp" type="button" class="source-close" :disabled="reviewLocked"
         @click="reloadReviewWeb" aria-label="重新载入" title="重新载入"><ic n="refresh" :s="15"></ic></button>
       <a v-if="review.item.kind==='web'" :href="review.page || review.item.target" target="_blank" rel="noopener noreferrer"
         class="source-close" title="在浏览器打开" aria-label="在浏览器打开"><ic n="external" :s="15"></ic></a>
@@ -773,43 +800,49 @@
     </div>
     <p v-if="review.error || (reviewAppStart && review.loadError)" class="result-error" role="alert">{{ review.error || review.loadError }}</p>
     <input ref="reviewFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden @change="chooseReviewImage">
-    <div v-if="reviewAppStart" class="trial-launch">
-      <button type="button" class="btn trial-primary" :disabled="reviewLocked" @click="startReviewTrial">
-        <ic n="play" :s="17"></ic>{{ review.opening ? '正在启动…' : '试用应用' }}
-      </button>
-      <p class="result-tip">试用时，可在应用旁的修改面板里框选要改的地方。</p>
-    </div>
-    <div v-if="!review.compact" class="result-content">
-      <template v-if="!review.trial && !reviewAppStart">
-      <div v-if="reviewWeb && native && !review.loadError" class="result-stage result-web" ref="reviewWeb"
-        :aria-label="(review.item.kind==='app' ? '内嵌试用 ' : '网页成果 ')+review.item.label"></div>
-      <div v-else-if="reviewImage && !review.loadError" class="result-stage result-image">
+    <div v-if="!review.compact" class="result-content" :style="{'--preview-scale':(review.zoom || 100)/100}">
+      <template v-if="!review.trial">
+      <div v-if="reviewAppStart" class="trial-launch" :class="{'result-stage':!reviewQuickStart}">
+        <div>
+          <button type="button" class="btn trial-primary" :disabled="reviewLocked" @click="startReviewTrial">
+            <ic n="play" :s="17"></ic>{{ review.opening ? '正在启动…' : '试用应用' }}
+          </button>
+          <p class="result-tip">试用时，可在应用旁的修改面板里框选要改的地方。</p>
+        </div>
+      </div>
+      <div v-else-if="reviewNativeView && native && !review.loadError" class="result-stage result-web" ref="reviewWeb"
+        :aria-label="artifactKind(review.item)+' 预览 '+review.item.label"></div>
+      <div v-else-if="reviewImage && !review.loadError" :key="review.key" ref="reviewStage"
+        class="result-stage result-image" :class="{zoomed:review.zoom>100}" @wheel="reviewWheel">
         <div class="result-image-box">
           <img :key="review.key" :src="reviewImage" ref="reviewImage" :alt="review.item?.label || '验收截图'" draggable="false"
-            :class="{selecting:review.mode==='part' && review.feedback}" @load="review.ready=true"
-            @error="failReviewItem(review,'无法显示图片成果')"
+            :class="{selecting:review.mode==='part' && review.feedback}" @load="reviewImageLoaded"
+            @error="reviewImageFailed"
             @pointerdown="startReviewRegion" @pointermove="moveReviewRegion"
             @pointerup="endReviewRegion" @pointercancel="endReviewRegion">
           <template v-if="review.feedback && review.mode==='part'">
             <div v-for="mark in reviewImageMarks" :key="mark.number" class="result-region"
-              :class="{active:review.focusedMark===mark.number}" :style="reviewRegionStyle(mark.region)">
+              :class="{active:review.focusedMark===mark.number,reselecting:review.reselect===mark.number}" :style="reviewRegionStyle(mark.region)">
               <button type="button" class="result-pin" :aria-label="'编辑标注 '+mark.number"
-                @click="focusReviewMark(mark.number)">{{ mark.number }}</button>
+                :disabled="!!review.reselect" @click="focusReviewMark(mark.number)">{{ mark.number }}</button>
             </div>
             <div v-if="review.region" class="result-region draft" :style="reviewRegionStyle(review.region)" aria-hidden="true"></div>
           </template>
         </div>
       </div>
-      <div v-else-if="review.filePreview?.pages" class="result-stage result-document attachment-pdf" aria-label="PDF 预览">
+      <div v-else-if="review.filePreview?.pages" :key="review.key" ref="reviewStage" @wheel="reviewWheel" class="result-stage result-document attachment-pdf" aria-label="PDF 预览">
         <div v-for="(page,index) in review.filePreview.pages" :key="page.src" class="attachment-pdf-page" :style="{aspectRatio:page.ratio}">
-          <img loading="lazy" decoding="async" :src="page.src" :alt="'第 '+(index+1)+' 页'">
+          <button v-if="page.failed" class="btn pdf-retry" type="button" @click="page.failed=false">
+            <ic n="refresh" :s="14"></ic>第 {{ index+1 }} 页加载失败，点击重试
+          </button>
+          <img v-else loading="lazy" decoding="async" :src="page.src" :alt="'第 '+(index+1)+' 页'" @error="page.failed=true">
         </div>
       </div>
-      <div v-else-if="review.filePreview" class="result-stage result-document">
+      <div v-else-if="review.filePreview" :key="review.key" ref="reviewStage" @wheel="reviewWheel" class="result-stage result-document">
         <pre class="attachment-preview-text">{{ review.filePreview.text }}</pre>
         <p v-if="review.filePreview.truncated" class="attachment-preview-limit">显示文件开头的 256 KB</p>
       </div>
-      <div v-else-if="['video','audio'].includes(review.item?.kind) && !review.loadError" class="result-stage result-image">
+      <div v-else-if="['video','audio'].includes(review.item?.kind) && !review.loadError" :key="review.key" ref="reviewStage" @wheel="review.item.kind==='video' && reviewWheel($event)" class="result-stage result-image" :class="{zoomed:review.zoom>100}">
         <video v-if="review.item.kind==='video'" :key="review.key" :src="reviewSource" controls preload="metadata"
           @error="failReviewItem(review,'无法播放此视频')"></video>
         <audio v-else :key="review.key" :src="reviewSource" controls preload="metadata"
@@ -822,6 +855,9 @@
           <h3>{{ review.loadError || review.item?.label || '没有找到可预览的成果' }}</h3>
           <p v-if="!review.item && !review.loadError">可以选取任务目录里的成果文件。</p>
           <div class="result-empty-actions">
+            <button v-if="review.loadError && !review.screenshot" type="button" class="btn" :disabled="reviewLocked" @click="retryReview">
+              <ic n="refresh" :s="14"></ic>重试
+            </button>
             <button v-if="review.item?.kind==='app' || (review.item && review.item.kind!=='web' && !review.item.image_id && native)"
               type="button" class="btn primary" :disabled="!native || review.busy || review.capturing" @click="openReviewFile">
               <ic n="external" :s="14"></ic>{{ review.item.kind==='app' ? '打开应用' : '打开文件' }}
@@ -839,39 +875,44 @@
       </div>
       </template>
       <section v-if="review.feedback && review.data" class="result-side result-feedback"
-        :class="{'quick-note':reviewAppStart && !review.marks.length}" aria-label="修改意见">
-        <header v-if="!reviewAppStart && !review.trial" class="result-feedback-head">
+        :class="{'quick-note':reviewQuickStart && !review.marks.length}" aria-label="修改意见">
+        <header v-if="!reviewQuickStart && !review.trial" class="result-feedback-head">
           <h3>修改意见</h3>
-          <p v-if="reviewNativeApp" class="result-tip">在左侧拖动框选，可连续标注多处。</p>
-          <div v-else class="result-scope" role="group" aria-label="反馈范围">
-            <button type="button" :aria-pressed="review.mode==='whole'" :disabled="review.busy" @click="setReviewMode('whole')">
+          <p v-if="reviewNativeApp && reviewImage && !review.reselect" class="result-tip">在左侧拖动框选，可连续标注多处。</p>
+          <div v-if="!reviewNativeApp" class="result-scope" role="group" aria-label="反馈范围">
+            <button type="button" :aria-pressed="review.mode==='whole'" :disabled="reviewLocked" @click="setReviewMode('whole')">
               整体<span v-if="review.note.trim()" class="result-count">1</span>
             </button>
-            <button type="button" :aria-pressed="review.mode==='part'" :disabled="review.busy || (!canSelectReviewPart && !review.marks.length)"
+            <button type="button" :aria-pressed="review.mode==='part'" :disabled="reviewLocked || (!canSelectReviewPart && !review.marks.length)"
               @click="setReviewMode('part')">局部<span v-if="review.marks.length" class="result-count">{{ review.marks.length }}</span></button>
           </div>
         </header>
         <div class="result-feedback-body">
           <label v-if="reviewNativeApp || review.mode==='whole'" class="result-note">
-            <span :class="reviewNativeApp && !reviewAppStart?'result-tip':'sr'">{{ review.trial ? '整体修改要求' : '整体修改意见' }}</span>
-            <textarea ref="reviewNote" v-model="review.note" :rows="review.trial && review.marks.length ? 1 : reviewAppStart ? 2 : reviewNativeApp ? 3 : 5"
-              maxlength="8000" :disabled="review.busy" :placeholder="reviewAppStart ? '也可以直接写下整体修改意见…' : reviewNativeApp ? '例如，把所有按钮改成圆角' : '整个成果希望怎么改？'"></textarea>
+            <span :class="reviewNativeApp && !reviewQuickStart?'result-tip':'sr'">{{ review.trial ? '整体修改要求' : '整体修改意见' }}</span>
+            <span v-if="reviewNoteElsewhere" class="result-tip" role="status">这条意见对应「{{ review.noteSource.label || review.noteSource.target }}」。清空后可为当前成果填写意见。</span>
+            <textarea ref="reviewNote" v-model="review.note" @input="trackReviewNote($event.target.value)" :rows="review.trial && review.marks.length ? 1 : reviewQuickStart ? 2 : reviewNativeApp ? 3 : 5"
+              maxlength="8000" :disabled="review.busy" :placeholder="reviewQuickStart ? '也可以直接写下整体修改意见…' : reviewNativeApp ? '例如，把所有按钮改成圆角' : '整个成果希望怎么改？'"></textarea>
           </label>
           <template v-if="reviewNativeApp || review.mode==='part'">
-            <p v-if="reviewNativeApp && review.marks.length" class="result-tip">局部标注 · {{ review.marks.length }}</p>
-            <p v-else-if="!reviewNativeApp && canSelectReviewPart" class="result-tip">{{ reviewImage ? '拖动框选，可连续标注多处。' : '可以连续点选。按住 Shift 可选整块。' }}</p>
+            <p v-if="review.reselect" class="result-tip reselect-tip" role="status">在图上重新框选第 {{ review.reselect }} 处，按 Esc 取消。</p>
+            <p v-else-if="reviewNativeApp && review.marks.length" class="result-tip">局部标注 · {{ review.marks.length }}</p>
+            <p v-else-if="!reviewNativeApp && (canSelectReviewPart || review.capturing)" class="result-tip" role="status">{{ review.capturing ? '正在记录所选区域…' : '拖动框选，可连续标注多处。' }}</p>
             <ol ref="reviewMarks" class="result-marks" aria-label="已标注的位置">
               <li v-for="mark in review.marks" :key="mark.number" :data-number="mark.number" class="result-comment"
                 :class="{'on-frame':!review.trial && mark.frame && mark.frame===currentReviewFrame}">
                 <div class="result-comment-title">
                   <span class="result-pin" aria-hidden="true">{{ mark.number }}</span>
-                  <button v-if="reviewAppFrames.includes(mark.frame) && (review.trial || mark.frame!==currentReviewFrame)" type="button" class="frame-link" :disabled="reviewLocked"
+                  <button v-if="reviewResultFrames.includes(mark.frame) && (review.trial || mark.frame!==currentReviewFrame)" type="button" class="frame-link" :disabled="reviewLocked"
                     @click="showReviewFrame(mark.frame,mark.number)" :title="'查看第 '+mark.number+' 处标注'">
                     <img :src="mark.frame.source" alt="">
                     画面 {{ reviewFrames.indexOf(mark.frame)+1 }}<ic n="expand" :s="12"></ic>
                   </button>
-                  <b v-else-if="reviewAppFrames.includes(mark.frame)">当前画面</b>
+                  <b v-else-if="reviewResultFrames.includes(mark.frame)">当前画面</b>
                   <b v-else class="ell" :title="mark.location">{{ mark.label }}</b>
+                  <button v-if="mark.frame && (mark.frame===currentReviewFrame || reviewResultFrames.includes(mark.frame))"
+                    type="button" class="result-reselect" :disabled="reviewLocked" :aria-pressed="review.reselect===mark.number"
+                    @click="reselectReviewMark(mark)">{{ review.reselect===mark.number ? '取消重选' : '重新框选' }}</button>
                   <button class="source-close" type="button" :disabled="review.busy" @click="removeReviewMark(mark.number)"
                     :aria-label="'移除标注 '+mark.number" title="移除标注"><ic n="x" :s="13"></ic></button>
                 </div>
@@ -884,7 +925,7 @@
           </template>
         </div>
         <footer v-if="review.trial || !reviewNativeApp || reviewNoteCount" class="result-feedback-foot">
-          <button v-if="review.trial" type="button" class="btn ghost trial-back" :disabled="reviewLocked"
+          <button v-if="review.trial" type="button" class="btn trial-back" :disabled="reviewLocked"
             @click="returnToReview"><ic n="back" :s="14"></ic>返回预览</button>
           <button v-if="review.trial && reviewPendingNotes" type="button" class="result-tip trial-pending"
             :disabled="reviewLocked" @click="focusTrialNote">{{ reviewPendingNotes }} 处待填写<ic n="chevr" :s="13"></ic></button>
@@ -1162,7 +1203,8 @@
       <button ref="pvClose" class="pv-btn icon" @click="pv=null" aria-label="关闭预览 (Esc)" title="关闭 (Esc)"><ic n="x" :s="16"></ic></button>
     </header>
     <div class="pv-stage" ref="pvStage" @wheel.prevent="pvWheel" @mousedown="pvDown">
-      <img ref="pvImg" :src="pv.src" :alt="pv.alt" draggable="false" @load="pvLoaded"
+      <button v-if="pv.failed" class="pv-btn" @mousedown.stop @click="pv.failed=false"><ic n="refresh" :s="14"></ic>加载失败，点击重试</button>
+      <img v-else ref="pvImg" :src="pv.display" :alt="pv.alt" draggable="false" @load="pvLoaded" @error="pvFailed"
         :class="{zoomed:pv.s>1, dragging:pv.drag}" :style="{transform:`translate(${pv.x}px,${pv.y}px) scale(${pv.s})`}">
     </div>
     <div class="pv-tip">滚轮缩放 · 单击放大（⌥ 单击缩小）· 拖动平移 · 点空白处关闭</div>
